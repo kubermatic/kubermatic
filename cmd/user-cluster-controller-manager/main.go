@@ -392,7 +392,7 @@ func main() {
 		Start:  runOp.updateWindowStart,
 		Length: runOp.updateWindowLength,
 	}
-	if err := flatcar.Add(mgr, runOp.overwriteRegistry, updateWindow, runOp.disableFlatcarUpdateOperator, isPausedChecker); err != nil {
+	if err := flatcar.Add(mgr, seedMgr, runOp.clusterName, runOp.overwriteRegistry, updateWindow, runOp.disableFlatcarUpdateOperator, isPausedChecker); err != nil {
 		log.Fatalw("Failed to register the Flatcar controller", zap.Error(err))
 	}
 	log.Info("Registered Flatcar controller")
