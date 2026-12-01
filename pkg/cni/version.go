@@ -29,7 +29,7 @@ import (
 var (
 	defaultCNIPluginVersion = map[kubermaticv1.CNIPluginType]string{
 		kubermaticv1.CNIPluginTypeCanal:  "v3.32",
-		kubermaticv1.CNIPluginTypeCilium: "1.19.8",
+		kubermaticv1.CNIPluginTypeCilium: "1.20.5",
 	}
 )
 
@@ -47,11 +47,11 @@ var (
 		kubermaticv1.CNIPluginTypeCilium: sets.New(
 			// NOTE: as of 1.13.0, we moved to Application infra for Cilium CNI management and started using real semver
 			// See pkg/cni/cilium docs for details on introducing a new version.
-			"1.17.16",
 			"1.18.13",
 			"1.18.14",
 			"1.19.7",
 			"1.19.8",
+			"1.20.5",
 		),
 		kubermaticv1.CNIPluginTypeNone: sets.New(""),
 	}
@@ -83,6 +83,7 @@ var (
 			"1.17.7",  // CVE-2025-64715, CVE-2026-33726, CVE-2026-41520
 			"1.17.12", // CVE-2026-33726, CVE-2026-41520
 			"1.17.14", // CVE-2026-41520
+			"1.17.16", // CVE-2026-56742, CVE-2026-77531, CVE-2026-83620
 			"1.17.18", // shipped in KKP 2.30, kept so upgraded clusters stay valid
 			"1.18.2",  // CVE-2025-64715, CVE-2026-26963, CVE-2026-33726, CVE-2026-41520
 			"1.18.6",  // CVE-2026-33726, CVE-2026-41520

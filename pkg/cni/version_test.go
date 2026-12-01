@@ -39,7 +39,7 @@ func TestDeprecatedCiliumVersionsAreAllowedButNotSupported(t *testing.T) {
 		t.Fatalf("failed to get allowed Cilium versions: %v", err)
 	}
 
-	currentVersions := []string{"1.17.16", "1.18.13", "1.18.14", "1.19.7", "1.19.8"}
+	currentVersions := []string{"1.18.13", "1.18.14", "1.19.7", "1.19.8", "1.20.5"}
 	for _, version := range currentVersions {
 		if !supported.Has(version) {
 			t.Errorf("expected Cilium %s to be supported", version)
@@ -55,6 +55,7 @@ func TestDeprecatedCiliumVersionsAreAllowedButNotSupported(t *testing.T) {
 		"1.17.7",
 		"1.17.12",
 		"1.17.14",
+		"1.17.16",
 		"1.17.18",
 		"1.18.2",
 		"1.18.6",
