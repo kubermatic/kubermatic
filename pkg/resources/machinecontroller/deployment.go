@@ -53,9 +53,9 @@ var controllerResourceRequirements = map[string]*corev1.ResourceRequirements{
 const (
 	// Name is the alias for `resources.MachineControllerContainerName` for backward compatibility.
 	Name = resources.MachineControllerContainerName
-	// v1.67.0-7-g0a3ee1bc020c (7 commits after v1.67.0), updated by kkp-bump:
-	// https://github.com/kubermatic/machine-controller/compare/v1.67.0...0a3ee1bc020c28fb96e77fc3fb710d7580aefdd7
-	Tag = "0a3ee1bc020c28fb96e77fc3fb710d7580aefdd7"
+	// v1.67.0-8-g449c300c6e90 (8 commits after v1.67.0), updated by kkp-bump:
+	// https://github.com/kubermatic/machine-controller/compare/v1.67.0...449c300c6e906007877433ce27bf23b3bd337c8e
+	Tag = "449c300c6e906007877433ce27bf23b3bd337c8e"
 )
 
 type machinecontrollerData interface {
