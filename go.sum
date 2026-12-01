@@ -1650,8 +1650,8 @@ honnef.co/go/tools v0.0.0-20190102054323-c2f93a96b099/go.mod h1:rf3lG4BRIbNafJWh
 honnef.co/go/tools v0.0.0-20190523083050-ea95bdfd59fc/go.mod h1:rf3lG4BRIbNafJWhAfAdb/ePZxsR/4RtNHQocxwk9r4=
 k8c.io/kubeone v1.12.3 h1:b+dmLJDsofUiDHzyUmR512wXnF5LDDI1KpHsS/BTbrY=
 k8c.io/kubeone v1.12.3/go.mod h1:saB47KgCNP2028b/ZHZlNal1p7xHqmVfc3LSj+WOW/A=
-k8c.io/machine-controller/sdk v1.67.1-0.20261127122433-0a3ee1bc020c h1:Xm7j4slw7mIsrHZhMt4iZUIPtCKbBrUZz1zhxrP0iNM=
-k8c.io/machine-controller/sdk v1.67.1-0.20261127122433-0a3ee1bc020c/go.mod h1:yOSHvTc8mc/r8VcpXQR+/IQyoEv6d2Q69kZTU/uhpuA=
+k8c.io/machine-controller/sdk v1.67.1-0.20261201092055-449c300c6e90 h1:corNFb6tUCyt5XGnNXrMCuFhhal7s+YkqLwqiXIIbz8=
+k8c.io/machine-controller/sdk v1.67.1-0.20261201092055-449c300c6e90/go.mod h1:yOSHvTc8mc/r8VcpXQR+/IQyoEv6d2Q69kZTU/uhpuA=
 k8c.io/operating-system-manager v1.12.1-0.20261127115533-5ba27874f350 h1:C3zi8fB4fPXWGLzKazEJt5BGKNW+cqt6AI4NMw4YaVs=
 k8c.io/operating-system-manager v1.12.1-0.20261127115533-5ba27874f350/go.mod h1:9RaswJX76Aoyda7Z0DLtzZy47xgN5+R2djXvAUPaP3w=
 k8c.io/reconciler v0.5.0 h1:BHpelg1UfI/7oBFctqOq8sX6qzflXpl3SlvHe7e8wak=
