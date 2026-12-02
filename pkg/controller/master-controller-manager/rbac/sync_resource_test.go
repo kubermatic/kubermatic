@@ -3168,6 +3168,181 @@ func TestSyncClusterConstraintsRBAC(t *testing.T) {
 	}
 }
 
+func TestSyncClusterPolicyBindingsRBAC(t *testing.T) {
+	const (
+		projectName = "my-first-project"
+		namespace   = "cluster-clusterid"
+	)
+
+	cluster := &kubermaticv1.Cluster{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       "Cluster",
+			APIVersion: "kubermatic.k8c.io/v1",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "clusterid",
+			Labels: map[string]string{"project-id": projectName},
+		},
+		Status: kubermaticv1.ClusterStatus{
+			NamespaceName: namespace,
+		},
+	}
+
+	role := func(groupPrefix string, verbs ...string) *rbacv1.Role {
+		return &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "kubermatic:policybinding:" + groupPrefix,
+				Namespace: namespace,
+				Labels: map[string]string{
+					"authz.k8c.io/role": groupPrefix + "-" + projectName,
+				},
+			},
+			Rules: []rbacv1.PolicyRule{
+				{
+					APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
+					Resources: []string{kubermaticv1.PolicyBindingResourceName},
+					Verbs:     verbs,
+				},
+			},
+		}
+	}
+
+	roleBinding := func(groupPrefix, subjectGroupPrefix string) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "kubermatic:policybinding:" + groupPrefix,
+				Namespace: namespace,
+			},
+			Subjects: []rbacv1.Subject{
+				{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "Group",
+					Name:     subjectGroupPrefix + "-" + projectName,
+				},
+			},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "Role",
+				Name:     "kubermatic:policybinding:" + groupPrefix,
+			},
+		}
+	}
+
+	writeVerbs := []string{"get", "list", "create", "update", "delete"}
+	readVerbs := []string{"get", "list"}
+
+	tests := []struct {
+		name                 string
+		existingRoles        []*rbacv1.Role
+		existingRoleBindings []*rbacv1.RoleBinding
+		expectedRoles        []*rbacv1.Role
+		expectedRoleBindings []*rbacv1.RoleBinding
+	}{
+		{
+			name: "scenario 1: owners and editors can manage policy bindings, viewers can read them",
+			expectedRoles: []*rbacv1.Role{
+				role(OwnerGroupNamePrefix, writeVerbs...),
+				role(EditorGroupNamePrefix, writeVerbs...),
+				role(ViewerGroupNamePrefix, readVerbs...),
+			},
+			expectedRoleBindings: []*rbacv1.RoleBinding{
+				roleBinding(OwnerGroupNamePrefix, OwnerGroupNamePrefix),
+				roleBinding(EditorGroupNamePrefix, EditorGroupNamePrefix),
+				roleBinding(ViewerGroupNamePrefix, ViewerGroupNamePrefix),
+			},
+		},
+		{
+			name: "scenario 2: a misconfigured RBAC Role/Binding for policy bindings is updated",
+			existingRoles: []*rbacv1.Role{
+				role(EditorGroupNamePrefix, readVerbs...),
+			},
+			existingRoleBindings: []*rbacv1.RoleBinding{
+				roleBinding(EditorGroupNamePrefix, ViewerGroupNamePrefix),
+			},
+			expectedRoles: []*rbacv1.Role{
+				role(EditorGroupNamePrefix, writeVerbs...),
+			},
+			expectedRoleBindings: []*rbacv1.RoleBinding{
+				roleBinding(EditorGroupNamePrefix, EditorGroupNamePrefix),
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			objs := []ctrlruntimeclient.Object{cluster.DeepCopy()}
+			for _, existingRole := range test.existingRoles {
+				objs = append(objs, existingRole)
+			}
+			for _, existingRoleBinding := range test.existingRoleBindings {
+				objs = append(objs, existingRoleBinding)
+			}
+
+			fakeClient := fake.NewClientBuilder().WithObjects(objs...).Build()
+			target := resourcesController{
+				client:     fakeClient,
+				restMapper: getFakeRestMapper(t),
+				objectType: cluster.DeepCopy(),
+				log:        zap.NewNop().Sugar(),
+			}
+
+			_, err := target.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
+			assert.NoError(t, err)
+
+			var roles rbacv1.RoleList
+			assert.NoError(t, fakeClient.List(ctx, &roles, ctrlruntimeclient.InNamespace(namespace)))
+
+			roleMap := make(map[string]rbacv1.Role)
+			for _, r := range roles.Items {
+				r.ResourceVersion = ""
+				roleMap[r.Name] = r
+			}
+
+			for _, expectedRole := range test.expectedRoles {
+				resultRole, ok := roleMap[expectedRole.Name]
+				if !ok {
+					t.Errorf("expected role %s not in resulting roles", expectedRole.Name)
+					continue
+				}
+				if diff := deep.Equal(resultRole, *expectedRole); diff != nil {
+					t.Errorf("Got unexpected role %s. Diff to expected: %v", expectedRole.Name, diff)
+				}
+			}
+
+			// project managers must not get any access to policy bindings
+			if _, ok := roleMap["kubermatic:policybinding:"+ProjectManagerGroupNamePrefix]; ok {
+				t.Errorf("unexpected policy binding role for group %q", ProjectManagerGroupNamePrefix)
+			}
+
+			var roleBindings rbacv1.RoleBindingList
+			assert.NoError(t, fakeClient.List(ctx, &roleBindings, ctrlruntimeclient.InNamespace(namespace)))
+
+			roleBindingMap := make(map[string]rbacv1.RoleBinding)
+			for _, rb := range roleBindings.Items {
+				rb.ResourceVersion = ""
+				roleBindingMap[rb.Name] = rb
+			}
+
+			for _, expectedRoleBinding := range test.expectedRoleBindings {
+				resultRoleBinding, ok := roleBindingMap[expectedRoleBinding.Name]
+				if !ok {
+					t.Errorf("expected rolebinding %s not in resulting rolebindings", expectedRoleBinding.Name)
+					continue
+				}
+				if d := diff.ObjectDiff(*expectedRoleBinding, resultRoleBinding); d != "" {
+					t.Errorf("Got unexpected rolebinding %s:\n%v", expectedRoleBinding.Name, d)
+				}
+			}
+
+			if _, ok := roleBindingMap["kubermatic:policybinding:"+ProjectManagerGroupNamePrefix]; ok {
+				t.Errorf("unexpected policy binding rolebinding for group %q", ProjectManagerGroupNamePrefix)
+			}
+		})
+	}
+}
+
 func TestSyncClusterAlertmanagerRBAC(t *testing.T) {
 	tests := []struct {
 		name                 string
