@@ -1,0 +1,127 @@
+# Copyright 2026 The Kubermatic Kubernetes Platform contributors.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+rule_files:
+  - ../kubermatic-seed-kubermatic.yaml
+
+evaluation_interval: 1m
+
+tests:
+  # the seed scrapes every replica of a user cluster Prometheus as its own
+  # target, so each cluster can have several up series
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_replicas{job="kube-state-metrics",namespace="cluster-abc123",statefulset="prometheus"}'
+        values: '2x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-0"}'
+        values: '1x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-1"}'
+        values: '1x30'
+    alert_rule_test:
+      - alertname: UserClusterPrometheusAbsent
+        eval_time: 20m
+        exp_alerts: []
+
+  # one replica failing is fine while the others still answer
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_replicas{job="kube-state-metrics",namespace="cluster-abc123",statefulset="prometheus"}'
+        values: '2x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-0"}'
+        values: '0x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-1"}'
+        values: '1x30'
+    alert_rule_test:
+      - alertname: UserClusterPrometheusAbsent
+        eval_time: 20m
+        exp_alerts: []
+
+  # all replicas failing
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_replicas{job="kube-state-metrics",namespace="cluster-abc123",statefulset="prometheus"}'
+        values: '2x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-0"}'
+        values: '0x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-1"}'
+        values: '0x30'
+    alert_rule_test:
+      - alertname: UserClusterPrometheusAbsent
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels:
+              name: abc123
+              job: kube-state-metrics
+              namespace: cluster-abc123
+              statefulset: prometheus
+              resource: abc123
+              service: kubermatic-seed
+              severity: critical
+            exp_annotations:
+              message: There is no Prometheus in cluster abc123.
+              runbook_url: https://docs.kubermatic.com/kubermatic/latest/cheat-sheets/alerting-runbook/#alert-userclusterprometheusdisappeared
+
+  # a single-replica cluster that fails
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_replicas{job="kube-state-metrics",namespace="cluster-abc123",statefulset="prometheus"}'
+        values: '1x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-0"}'
+        values: '0x30'
+    alert_rule_test:
+      - alertname: UserClusterPrometheusAbsent
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels:
+              name: abc123
+              job: kube-state-metrics
+              namespace: cluster-abc123
+              statefulset: prometheus
+              resource: abc123
+              service: kubermatic-seed
+              severity: critical
+            exp_annotations:
+              message: There is no Prometheus in cluster abc123.
+              runbook_url: https://docs.kubermatic.com/kubermatic/latest/cheat-sheets/alerting-runbook/#alert-userclusterprometheusdisappeared
+
+  # a failing cluster must not affect the verdict on a healthy one
+  - interval: 1m
+    input_series:
+      - series: 'kube_statefulset_replicas{job="kube-state-metrics",namespace="cluster-abc123",statefulset="prometheus"}'
+        values: '2x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-0"}'
+        values: '0x30'
+      - series: 'up{job="clusters",namespace="cluster-abc123",pod="prometheus-1"}'
+        values: '0x30'
+      - series: 'kube_statefulset_replicas{job="kube-state-metrics",namespace="cluster-def456",statefulset="prometheus"}'
+        values: '2x30'
+      - series: 'up{job="clusters",namespace="cluster-def456",pod="prometheus-0"}'
+        values: '1x30'
+      - series: 'up{job="clusters",namespace="cluster-def456",pod="prometheus-1"}'
+        values: '1x30'
+    alert_rule_test:
+      - alertname: UserClusterPrometheusAbsent
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels:
+              name: abc123
+              job: kube-state-metrics
+              namespace: cluster-abc123
+              statefulset: prometheus
+              resource: abc123
+              service: kubermatic-seed
+              severity: critical
+            exp_annotations:
+              message: There is no Prometheus in cluster abc123.
+              runbook_url: https://docs.kubermatic.com/kubermatic/latest/cheat-sheets/alerting-runbook/#alert-userclusterprometheusdisappeared
