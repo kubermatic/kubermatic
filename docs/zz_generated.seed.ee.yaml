@@ -331,6 +331,17 @@ spec:
           nodeDefaults: null
           # Optional: ProviderNetwork describes the infra cluster network fabric that is being used
           providerNetwork: null
+          # Optional: SecureBootEnforcement controls the Secure Boot checks for KubeVirt MachineDeployments
+          # in this datacenter. When unset, KKP does not check Secure Boot.
+          # Audit reports MachineDeployments in all namespaces that do not set bootMode UEFISecureBoot in
+          # the SecureBootCompliant condition of each Cluster. Secure Boot that comes only from a KubeVirt
+          # preference does not count.
+          # Enforce additionally sets bootMode UEFISecureBoot on new MachineDeployments that leave it unset,
+          # and rejects creating a MachineDeployment without UEFISecureBoot and changing the provider spec of
+          # a MachineDeployment unless the result uses UEFISecureBoot. Enforce changes no existing
+          # MachineDeployment and replaces no worker node.
+          # MachineSets and Machines created directly are not checked.
+          secureBootEnforcement: ""
           # Optional: UsePodResourcesCPU enables CPU assignment via Kubernetes Pod resource requests/limits.
           # When false (default), CPUs are assigned via KubeVirt's spec.domain.cpu.
           usePodResourcesCPU: false

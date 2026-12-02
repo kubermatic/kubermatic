@@ -1006,7 +1006,30 @@ type DatacenterSpecKubevirt struct {
 	// machine deployments that do not already specify a value. They have no effect once an instance
 	// type is chosen, as instance types already determine CPU and memory.
 	NodeDefaults *KubeVirtNodeDefaults `json:"nodeDefaults,omitempty"`
+	// Optional: SecureBootEnforcement controls the Secure Boot checks for KubeVirt MachineDeployments
+	// in this datacenter. When unset, KKP does not check Secure Boot.
+	// Audit reports MachineDeployments in all namespaces that do not set bootMode UEFISecureBoot in
+	// the SecureBootCompliant condition of each Cluster. Secure Boot that comes only from a KubeVirt
+	// preference does not count.
+	// Enforce additionally sets bootMode UEFISecureBoot on new MachineDeployments that leave it unset,
+	// and rejects creating a MachineDeployment without UEFISecureBoot and changing the provider spec of
+	// a MachineDeployment unless the result uses UEFISecureBoot. Enforce changes no existing
+	// MachineDeployment and replaces no worker node.
+	// MachineSets and Machines created directly are not checked.
+	// +optional
+	SecureBootEnforcement KubeVirtSecureBootEnforcement `json:"secureBootEnforcement,omitempty"`
 }
+
+// KubeVirtSecureBootEnforcement is the Secure Boot enforcement mode of a KubeVirt datacenter.
+// +kubebuilder:validation:Enum=Audit;Enforce
+type KubeVirtSecureBootEnforcement string
+
+const (
+	// KubeVirtSecureBootEnforcementAudit reports MachineDeployments without Secure Boot.
+	KubeVirtSecureBootEnforcementAudit KubeVirtSecureBootEnforcement = "Audit"
+	// KubeVirtSecureBootEnforcementEnforce reports, defaults and rejects MachineDeployments without Secure Boot.
+	KubeVirtSecureBootEnforcementEnforce KubeVirtSecureBootEnforcement = "Enforce"
+)
 
 // KubeVirtNodeDefaults describes the default CPU, memory and primary disk size for KubeVirt worker nodes.
 type KubeVirtNodeDefaults struct {

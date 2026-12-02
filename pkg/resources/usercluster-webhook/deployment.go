@@ -117,6 +117,15 @@ func DeploymentReconciler(data webhookData) reconciling.NamedDeploymentReconcile
 					kubeVirtInfraNamespace = data.DC().Spec.Kubevirt.NamespacedMode.Namespace
 				}
 				args = append(args, fmt.Sprintf("-kubevirt-infra-namespace=%s", kubeVirtInfraNamespace))
+				// a change of either value restarts the single webhook replica, which briefly makes all
+				// fail-closed Machine webhooks of this cluster unavailable; Audit needs no webhook, so
+				// only Enforce is passed and switching to or from Audit restarts nothing
+				if data.DC().Spec.Kubevirt != nil && data.DC().Spec.Kubevirt.SecureBootEnforcement == kubermaticv1.KubeVirtSecureBootEnforcementEnforce {
+					args = append(args, fmt.Sprintf("-kubevirt-secure-boot-enforcement=%s", kubermaticv1.KubeVirtSecureBootEnforcementEnforce))
+				}
+				if setting := data.Cluster().Spec.Cloud.Kubevirt.MachineDeploymentSecureBoot; setting != "" {
+					args = append(args, fmt.Sprintf("-kubevirt-machine-deployment-secure-boot=%s", setting))
+				}
 				if data.KubeVirtAcceleratorQuotaEnabled() {
 					readinessPort = intstr.FromInt(userWebhookListenPort)
 				}

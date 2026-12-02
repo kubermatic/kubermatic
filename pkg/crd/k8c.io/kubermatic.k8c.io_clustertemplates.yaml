@@ -1168,6 +1168,19 @@ spec:
                         kubeconfig:
                           description: The cluster's kubeconfig file, encoded with base64.
                           type: string
+                        machineDeploymentSecureBoot:
+                          description: |-
+                            Optional: MachineDeploymentSecureBoot, when set to Enabled, makes KKP switch every KubeVirt
+                            MachineDeployment in the kube-system namespace of the user cluster to bootMode UEFISecureBoot,
+                            all at once and only while the cluster is healthy. machine-controller then replaces the nodes
+                            of each MachineDeployment according to its rolling update strategy. Flatcar MachineDeployments
+                            are skipped, because Flatcar does not boot with Secure Boot on KubeVirt. New MachineDeployments
+                            that leave bootMode unset get UEFISecureBoot, and switching a MachineDeployment from
+                            UEFISecureBoot to another boot mode is rejected. Removing the setting switches no
+                            MachineDeployment back. The progress is reported in the SecureBootRolloutCompleted condition.
+                          enum:
+                            - Enabled
+                          type: string
                         preAllocatedDataVolumes:
                           description: Custom Images are a good example of this use case.
                           items:
