@@ -86,7 +86,7 @@ groups:
         expr: |
           (
             (label_replace(kube_statefulset_replicas{statefulset="prometheus", namespace=~"cluster-.*"}, "name", "$1", "namespace", "cluster-(.+)") > 0) * on (name) group_left
-            label_replace(up{job="clusters"}, "name", "$1", "namespace", "cluster-(.+)")
+            max by (name) (label_replace(up{job="clusters"}, "name", "$1", "namespace", "cluster-(.+)"))
             or
             (label_replace(kube_statefulset_replicas{statefulset="prometheus", namespace=~"cluster-.*"}, "name", "$1", "namespace", "cluster-(.+)") > 0)
           ) == 0
