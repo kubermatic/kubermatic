@@ -226,7 +226,20 @@ func userClusterMLAEnabled(cluster *kubermaticv1.Cluster) bool {
 	return cluster.Spec.MLA != nil && (cluster.Spec.MLA.MonitoringEnabled || cluster.Spec.MLA.LoggingEnabled)
 }
 
+// isProjectPolicyTemplate returns true for PolicyTemplates with Project visibility.
+// Only those belong to a project (spec.projectID); Global and Cluster templates are managed by admins.
+func isProjectPolicyTemplate(obj ctrlruntimeclient.Object) bool {
+	template, ok := obj.(*kubermaticv1.PolicyTemplate)
+	return ok && template.Spec.Visibility == kubermaticv1.PolicyTemplateVisibilityProject && template.Spec.ProjectID != ""
+}
+
 func getProjectName(obj ctrlruntimeclient.Object) (string, error) {
+	// PolicyTemplates have neither a Project ownerRef nor a project label, the project is
+	// stored in spec.projectID (immutable, enforced by the PolicyTemplate webhook).
+	if isProjectPolicyTemplate(obj) {
+		return obj.(*kubermaticv1.PolicyTemplate).Spec.ProjectID, nil
+	}
+
 	projectName := ""
 	for _, owner := range obj.GetOwnerReferences() {
 		if owner.APIVersion == kubermaticv1.SchemeGroupVersion.String() && owner.Kind == kubermaticv1.ProjectKindName &&

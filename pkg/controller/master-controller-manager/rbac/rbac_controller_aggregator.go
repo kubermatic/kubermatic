@@ -173,6 +173,16 @@ func New(ctx context.Context, metrics *Metrics, mgr manager.Manager, seedManager
 			},
 			namespace: "kubermatic",
 		},
+
+		{
+			object: &kubermaticv1.PolicyTemplate{
+				TypeMeta: metav1.TypeMeta{
+					APIVersion: kubermaticv1.SchemeGroupVersion.String(),
+					Kind:       kubermaticv1.PolicyTemplateKind,
+				},
+			},
+			predicate: isProjectPolicyTemplate,
+		},
 	}
 
 	if err := newProjectRBACController(ctx, metrics, mgr, seedManagerMap, log, projectResources, workerPredicate); err != nil {
