@@ -25,6 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
+	kubelb "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources/seed-cluster"
 	"k8c.io/kubermatic/v2/pkg/resources"
 	"k8c.io/kubermatic/v2/pkg/version"
 	"k8c.io/kubermatic/v2/pkg/version/kubermatic"
@@ -39,7 +40,7 @@ func TestGetAdditionalImagesIncludesKubeLB(t *testing.T) {
 		{
 			name: "default images",
 			expectedImages: []string{
-				"quay.io/kubermatic/kubelb-ccm-ee:v1.5.0",
+				"quay.io/kubermatic/kubelb-ccm-ee:" + kubelb.ImageTag,
 				"docker.io/envoyproxy/envoy:distroless-v1.36.4",
 				"docker.io/envoyproxy/gateway:v1.8.3",
 			},
@@ -48,7 +49,7 @@ func TestGetAdditionalImagesIncludesKubeLB(t *testing.T) {
 			name:              "registry override",
 			overwriteRegistry: "registry.example.com/mirror",
 			expectedImages: []string{
-				"registry.example.com/mirror/kubermatic/kubelb-ccm-ee:v1.5.0",
+				"registry.example.com/mirror/kubermatic/kubelb-ccm-ee:" + kubelb.ImageTag,
 				"registry.example.com/mirror/envoyproxy/envoy:distroless-v1.36.4",
 				"registry.example.com/mirror/envoyproxy/gateway:v1.8.3",
 			},
@@ -97,7 +98,7 @@ func TestGetAdditionalImagesUsesConfiguredKubeLBImage(t *testing.T) {
 	images, err := getAdditionalImagesFromReconcilers(data)
 	require.NoError(t, err)
 	require.Contains(t, images, "registry.example.com/custom/ccm:v1.5.0-custom")
-	require.NotContains(t, images, "quay.io/kubermatic/kubelb-ccm-ee:v1.5.0")
+	require.NotContains(t, images, "quay.io/kubermatic/kubelb-ccm-ee:"+kubelb.ImageTag)
 	require.Contains(t, images, "docker.io/envoyproxy/envoy:distroless-v1.36.4")
 	require.Contains(t, images, "docker.io/envoyproxy/gateway:v1.8.3")
 }
