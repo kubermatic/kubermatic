@@ -143,7 +143,7 @@ products:
     occurrences:
       - goConstant:
           package: k8c.io/kubermatic/v2/pkg/ee/kubelb/resources/seed-cluster
-          constant: imageTag
+          constant: ImageTag
 
   - name: KubeOne
     source: https://github.com/kubermatic/kubeone
