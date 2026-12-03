@@ -52,11 +52,11 @@ func TestKubeLBDeploymentImages(t *testing.T) {
 		wantProxyRegistry string
 	}{
 		{
-			name: "defaults", wantCCM: "quay.io/kubermatic/kubelb-ccm-ee:v1.5.0", wantProxyRegistry: "docker.io",
+			name: "defaults", wantCCM: "quay.io/kubermatic/kubelb-ccm-ee:" + ImageTag, wantProxyRegistry: "docker.io",
 		},
 		{
 			name: "registry override", overwriteRegistry: "registry.example.com/cache",
-			wantCCM: "registry.example.com/cache/kubermatic/kubelb-ccm-ee:v1.5.0", wantProxyRegistry: "registry.example.com/cache",
+			wantCCM: "registry.example.com/cache/kubermatic/kubelb-ccm-ee:" + ImageTag, wantProxyRegistry: "registry.example.com/cache",
 		},
 		{
 			name: "custom CCM repository and tag", overwriteRegistry: "registry.example.com/cache",

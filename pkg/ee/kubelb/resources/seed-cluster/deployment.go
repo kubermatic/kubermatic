@@ -63,7 +63,7 @@ var (
 
 const (
 	imageName = "kubelb-ccm-ee"
-	imageTag  = "v1.5.0"
+	ImageTag  = "v1.5.0"
 )
 
 type kubeLBData interface {
@@ -154,7 +154,7 @@ func DeploymentReconcilerWithoutInitWrapper(data kubeLBData) reconciling.NamedDe
 					return nil, fmt.Errorf("failed to rewrite KubeLB CCM image: %w", err)
 				}
 			}
-			tag := imageTag
+			tag := ImageTag
 			if t := data.KubeLBImageTag(); t != "" {
 				tag = t
 			}
