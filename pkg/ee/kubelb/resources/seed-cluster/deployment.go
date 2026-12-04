@@ -64,9 +64,9 @@ var (
 const (
 	imageName = "kubelb-ccm-ee"
 
-	// v1.5.0-38-g1b3e85cb8d1e (38 commits after v1.5.0), updated by kkp-bump:
-	// https://github.com/kubermatic/kubelb-ee/compare/v1.5.0...1b3e85cb8d1ec64d4c92fe61a6b78a40b6d514a2
-	ImageTag = "1b3e85cb8d1ec64d4c92fe61a6b78a40b6d514a2"
+	// v1.5.0-41-gc68e0d854ee7 (41 commits after v1.5.0), updated by kkp-bump:
+	// https://github.com/kubermatic/kubelb-ee/compare/v1.5.0...c68e0d854ee7d3027cc279b285e86ee77a2fac71
+	ImageTag = "c68e0d854ee7d3027cc279b285e86ee77a2fac71"
 )
 
 type kubeLBData interface {
