@@ -111,6 +111,32 @@ func TestGenerateVerbsForNamedResources(t *testing.T) {
 			expectedVerbs: []string{"get"},
 			resourceKind:  "ResourceQuota",
 		},
+
+		// tests for PolicyTemplate named resource
+		{
+			name:          "scenario 13: owners of a project can manage PolicyTemplate named resource",
+			groupName:     "owners-projectID",
+			expectedVerbs: []string{"get", "update", "patch", "delete"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 14: editors of a project can manage PolicyTemplate named resource",
+			groupName:     "editors-projectID",
+			expectedVerbs: []string{"get", "update", "patch", "delete"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 15: viewers of a project can view PolicyTemplate named resource",
+			groupName:     "viewers-projectID",
+			expectedVerbs: []string{"get"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 16: projectmanagers of a project cannot interact with PolicyTemplate named resource",
+			groupName:     "projectmanagers-projectID",
+			expectedVerbs: nil,
+			resourceKind:  "PolicyTemplate",
+		},
 	}
 
 	for _, test := range tests {
@@ -228,6 +254,30 @@ func TestGenerateVerbsForResources(t *testing.T) {
 			groupName:     "viewers-projectID",
 			expectedVerbs: nil,
 			resourceKind:  "GroupProjectBinding",
+		},
+		{
+			name:          "scenario 17: the owners can create PolicyTemplate resources",
+			groupName:     "owners-projectID",
+			expectedVerbs: []string{"create"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 18: the editors can create PolicyTemplate resources",
+			groupName:     "editors-projectID",
+			expectedVerbs: []string{"create"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 19: the viewers cannot create PolicyTemplate resources",
+			groupName:     "viewers-projectID",
+			expectedVerbs: nil,
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 20: the projectmanagers cannot create PolicyTemplate resources",
+			groupName:     "projectmanagers-projectID",
+			expectedVerbs: nil,
+			resourceKind:  "PolicyTemplate",
 		},
 	}
 

@@ -3168,6 +3168,395 @@ func TestSyncClusterConstraintsRBAC(t *testing.T) {
 	}
 }
 
+func TestSyncClusterPolicyBindingsRBAC(t *testing.T) {
+	const (
+		projectName = "my-first-project"
+		namespace   = "cluster-clusterid"
+	)
+
+	cluster := &kubermaticv1.Cluster{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       "Cluster",
+			APIVersion: "kubermatic.k8c.io/v1",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "clusterid",
+			Labels: map[string]string{"project-id": projectName},
+		},
+		Status: kubermaticv1.ClusterStatus{
+			NamespaceName: namespace,
+		},
+	}
+
+	role := func(groupPrefix string, verbs ...string) *rbacv1.Role {
+		return &rbacv1.Role{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "kubermatic:policybinding:" + groupPrefix,
+				Namespace: namespace,
+				Labels: map[string]string{
+					"authz.k8c.io/role": groupPrefix + "-" + projectName,
+				},
+			},
+			Rules: []rbacv1.PolicyRule{
+				{
+					APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
+					Resources: []string{kubermaticv1.PolicyBindingResourceName},
+					Verbs:     verbs,
+				},
+			},
+		}
+	}
+
+	roleBinding := func(groupPrefix, subjectGroupPrefix string) *rbacv1.RoleBinding {
+		return &rbacv1.RoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "kubermatic:policybinding:" + groupPrefix,
+				Namespace: namespace,
+			},
+			Subjects: []rbacv1.Subject{
+				{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "Group",
+					Name:     subjectGroupPrefix + "-" + projectName,
+				},
+			},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "Role",
+				Name:     "kubermatic:policybinding:" + groupPrefix,
+			},
+		}
+	}
+
+	writeVerbs := []string{"get", "list", "create", "update", "delete"}
+	readVerbs := []string{"get", "list"}
+
+	tests := []struct {
+		name                 string
+		existingRoles        []*rbacv1.Role
+		existingRoleBindings []*rbacv1.RoleBinding
+		expectedRoles        []*rbacv1.Role
+		expectedRoleBindings []*rbacv1.RoleBinding
+	}{
+		{
+			name: "scenario 1: owners and editors can manage policy bindings, viewers can read them",
+			expectedRoles: []*rbacv1.Role{
+				role(OwnerGroupNamePrefix, writeVerbs...),
+				role(EditorGroupNamePrefix, writeVerbs...),
+				role(ViewerGroupNamePrefix, readVerbs...),
+			},
+			expectedRoleBindings: []*rbacv1.RoleBinding{
+				roleBinding(OwnerGroupNamePrefix, OwnerGroupNamePrefix),
+				roleBinding(EditorGroupNamePrefix, EditorGroupNamePrefix),
+				roleBinding(ViewerGroupNamePrefix, ViewerGroupNamePrefix),
+			},
+		},
+		{
+			name: "scenario 2: a misconfigured RBAC Role/Binding for policy bindings is updated",
+			existingRoles: []*rbacv1.Role{
+				role(EditorGroupNamePrefix, readVerbs...),
+			},
+			existingRoleBindings: []*rbacv1.RoleBinding{
+				roleBinding(EditorGroupNamePrefix, ViewerGroupNamePrefix),
+			},
+			expectedRoles: []*rbacv1.Role{
+				role(EditorGroupNamePrefix, writeVerbs...),
+			},
+			expectedRoleBindings: []*rbacv1.RoleBinding{
+				roleBinding(EditorGroupNamePrefix, EditorGroupNamePrefix),
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			objs := []ctrlruntimeclient.Object{cluster.DeepCopy()}
+			for _, existingRole := range test.existingRoles {
+				objs = append(objs, existingRole)
+			}
+			for _, existingRoleBinding := range test.existingRoleBindings {
+				objs = append(objs, existingRoleBinding)
+			}
+
+			fakeClient := fake.NewClientBuilder().WithObjects(objs...).Build()
+			target := resourcesController{
+				client:     fakeClient,
+				restMapper: getFakeRestMapper(t),
+				objectType: cluster.DeepCopy(),
+				log:        zap.NewNop().Sugar(),
+			}
+
+			_, err := target.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
+			assert.NoError(t, err)
+
+			var roles rbacv1.RoleList
+			assert.NoError(t, fakeClient.List(ctx, &roles, ctrlruntimeclient.InNamespace(namespace)))
+
+			roleMap := make(map[string]rbacv1.Role)
+			for _, r := range roles.Items {
+				r.ResourceVersion = ""
+				roleMap[r.Name] = r
+			}
+
+			for _, expectedRole := range test.expectedRoles {
+				resultRole, ok := roleMap[expectedRole.Name]
+				if !ok {
+					t.Errorf("expected role %s not in resulting roles", expectedRole.Name)
+					continue
+				}
+				if diff := deep.Equal(resultRole, *expectedRole); diff != nil {
+					t.Errorf("Got unexpected role %s. Diff to expected: %v", expectedRole.Name, diff)
+				}
+			}
+
+			// project managers must not get any access to policy bindings
+			if _, ok := roleMap["kubermatic:policybinding:"+ProjectManagerGroupNamePrefix]; ok {
+				t.Errorf("unexpected policy binding role for group %q", ProjectManagerGroupNamePrefix)
+			}
+
+			var roleBindings rbacv1.RoleBindingList
+			assert.NoError(t, fakeClient.List(ctx, &roleBindings, ctrlruntimeclient.InNamespace(namespace)))
+
+			roleBindingMap := make(map[string]rbacv1.RoleBinding)
+			for _, rb := range roleBindings.Items {
+				rb.ResourceVersion = ""
+				roleBindingMap[rb.Name] = rb
+			}
+
+			for _, expectedRoleBinding := range test.expectedRoleBindings {
+				resultRoleBinding, ok := roleBindingMap[expectedRoleBinding.Name]
+				if !ok {
+					t.Errorf("expected rolebinding %s not in resulting rolebindings", expectedRoleBinding.Name)
+					continue
+				}
+				if d := diff.ObjectDiff(*expectedRoleBinding, resultRoleBinding); d != "" {
+					t.Errorf("Got unexpected rolebinding %s:\n%v", expectedRoleBinding.Name, d)
+				}
+			}
+
+			if _, ok := roleBindingMap["kubermatic:policybinding:"+ProjectManagerGroupNamePrefix]; ok {
+				t.Errorf("unexpected policy binding rolebinding for group %q", ProjectManagerGroupNamePrefix)
+			}
+		})
+	}
+}
+
+func TestSyncProjectPolicyTemplatesRBAC(t *testing.T) {
+	const (
+		projectName  = "thunderball"
+		templateName = "my-template"
+	)
+
+	template := func(labels map[string]string) *kubermaticv1.PolicyTemplate {
+		return &kubermaticv1.PolicyTemplate{
+			TypeMeta: metav1.TypeMeta{
+				Kind:       kubermaticv1.PolicyTemplateKind,
+				APIVersion: kubermaticv1.SchemeGroupVersion.String(),
+			},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   templateName,
+				UID:    types.UID("my-template-id"),
+				Labels: labels,
+			},
+			Spec: kubermaticv1.PolicyTemplateSpec{
+				Visibility: kubermaticv1.PolicyTemplateVisibilityProject,
+				ProjectID:  projectName,
+			},
+		}
+	}
+
+	ownerRef := metav1.OwnerReference{
+		APIVersion: kubermaticv1.SchemeGroupVersion.String(),
+		Kind:       kubermaticv1.PolicyTemplateKind,
+		Name:       templateName,
+		UID:        types.UID("my-template-id"),
+	}
+
+	roleName := func(groupPrefix string) string {
+		return "kubermatic:policytemplate-" + templateName + ":" + groupPrefix + "-" + projectName
+	}
+
+	clusterRole := func(groupPrefix string, verbs ...string) *rbacv1.ClusterRole {
+		return &rbacv1.ClusterRole{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            roleName(groupPrefix),
+				OwnerReferences: []metav1.OwnerReference{ownerRef},
+				Labels: map[string]string{
+					kubermaticv1.AuthZRoleLabel: groupPrefix + "-" + projectName,
+				},
+			},
+			Rules: []rbacv1.PolicyRule{
+				{
+					APIGroups:     []string{kubermaticv1.SchemeGroupVersion.Group},
+					Resources:     []string{kubermaticv1.PolicyTemplateResourceName},
+					ResourceNames: []string{templateName},
+					Verbs:         verbs,
+				},
+			},
+		}
+	}
+
+	clusterRoleBinding := func(groupPrefix string) *rbacv1.ClusterRoleBinding {
+		return &rbacv1.ClusterRoleBinding{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            roleName(groupPrefix),
+				OwnerReferences: []metav1.OwnerReference{ownerRef},
+			},
+			Subjects: []rbacv1.Subject{
+				{
+					APIGroup: rbacv1.GroupName,
+					Kind:     "Group",
+					Name:     groupPrefix + "-" + projectName,
+				},
+			},
+			RoleRef: rbacv1.RoleRef{
+				APIGroup: rbacv1.GroupName,
+				Kind:     "ClusterRole",
+				Name:     roleName(groupPrefix),
+			},
+		}
+	}
+
+	writeVerbs := []string{"get", "update", "patch", "delete"}
+
+	expectedClusterRoles := []*rbacv1.ClusterRole{
+		clusterRole(OwnerGroupNamePrefix, writeVerbs...),
+		clusterRole(EditorGroupNamePrefix, writeVerbs...),
+		clusterRole(ViewerGroupNamePrefix, "get"),
+	}
+	expectedClusterRoleBindings := []*rbacv1.ClusterRoleBinding{
+		clusterRoleBinding(OwnerGroupNamePrefix),
+		clusterRoleBinding(EditorGroupNamePrefix),
+		clusterRoleBinding(ViewerGroupNamePrefix),
+	}
+
+	tests := []struct {
+		name     string
+		template *kubermaticv1.PolicyTemplate
+	}{
+		{
+			name:     "scenario 1: owners and editors can manage a project policy template, viewers can read it, projectmanagers get nothing",
+			template: template(nil),
+		},
+		{
+			name: "scenario 2: the project is taken from spec.projectID, not from a project-id label",
+			template: template(map[string]string{
+				kubermaticv1.ProjectIDLabelKey: "another-project",
+			}),
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			fakeClient := fake.NewClientBuilder().WithObjects(test.template).Build()
+			target := resourcesController{
+				client:     fakeClient,
+				restMapper: getFakeRestMapper(t),
+				objectType: test.template.DeepCopy(),
+				log:        zap.NewNop().Sugar(),
+			}
+
+			_, err := target.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: templateName}})
+			assert.NoError(t, err)
+
+			// the exact count also proves that projectmanagers get no ClusterRole/Binding
+			var clusterRoles rbacv1.ClusterRoleList
+			assert.NoError(t, fakeClient.List(ctx, &clusterRoles))
+			assert.Len(t, clusterRoles.Items, len(expectedClusterRoles))
+
+			clusterRoleMap := make(map[string]rbacv1.ClusterRole)
+			for _, r := range clusterRoles.Items {
+				r.ResourceVersion = ""
+				clusterRoleMap[r.Name] = r
+			}
+			for _, expected := range expectedClusterRoles {
+				result, ok := clusterRoleMap[expected.Name]
+				if !ok {
+					t.Errorf("expected ClusterRole %s not found", expected.Name)
+					continue
+				}
+				if d := diff.ObjectDiff(*expected, result); d != "" {
+					t.Errorf("Got unexpected ClusterRole %s:\n%v", expected.Name, d)
+				}
+			}
+
+			var clusterRoleBindings rbacv1.ClusterRoleBindingList
+			assert.NoError(t, fakeClient.List(ctx, &clusterRoleBindings))
+			assert.Len(t, clusterRoleBindings.Items, len(expectedClusterRoleBindings))
+
+			clusterRoleBindingMap := make(map[string]rbacv1.ClusterRoleBinding)
+			for _, rb := range clusterRoleBindings.Items {
+				rb.ResourceVersion = ""
+				clusterRoleBindingMap[rb.Name] = rb
+			}
+			for _, expected := range expectedClusterRoleBindings {
+				result, ok := clusterRoleBindingMap[expected.Name]
+				if !ok {
+					t.Errorf("expected ClusterRoleBinding %s not found", expected.Name)
+					continue
+				}
+				if d := diff.ObjectDiff(*expected, result); d != "" {
+					t.Errorf("Got unexpected ClusterRoleBinding %s:\n%v", expected.Name, d)
+				}
+			}
+		})
+	}
+}
+
+func TestIsProjectPolicyTemplate(t *testing.T) {
+	tests := []struct {
+		name     string
+		obj      ctrlruntimeclient.Object
+		expected bool
+	}{
+		{
+			name: "Project template with a projectID belongs to a project",
+			obj: &kubermaticv1.PolicyTemplate{Spec: kubermaticv1.PolicyTemplateSpec{
+				Visibility: kubermaticv1.PolicyTemplateVisibilityProject,
+				ProjectID:  "thunderball",
+			}},
+			expected: true,
+		},
+		{
+			name: "Project template without a projectID is ignored",
+			obj: &kubermaticv1.PolicyTemplate{Spec: kubermaticv1.PolicyTemplateSpec{
+				Visibility: kubermaticv1.PolicyTemplateVisibilityProject,
+			}},
+			expected: false,
+		},
+		{
+			name: "Global template is admin-only",
+			obj: &kubermaticv1.PolicyTemplate{Spec: kubermaticv1.PolicyTemplateSpec{
+				Visibility: kubermaticv1.PolicyTemplateVisibilityGlobal,
+			}},
+			expected: false,
+		},
+		{
+			name: "Cluster template is admin-only",
+			obj: &kubermaticv1.PolicyTemplate{Spec: kubermaticv1.PolicyTemplateSpec{
+				Visibility: kubermaticv1.PolicyTemplateVisibilityCluster,
+				ProjectID:  "thunderball",
+			}},
+			expected: false,
+		},
+		{
+			name:     "other kinds are not policy templates",
+			obj:      &kubermaticv1.ExternalCluster{},
+			expected: false,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			assert.Equal(t, test.expected, isProjectPolicyTemplate(test.obj))
+		})
+	}
+}
+
 func TestSyncClusterAlertmanagerRBAC(t *testing.T) {
 	tests := []struct {
 		name                 string

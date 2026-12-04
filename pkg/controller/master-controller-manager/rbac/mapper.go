@@ -585,6 +585,11 @@ func generateVerbsForNamedResource(groupName, resourceKind string) ([]string, er
 			return nil, nil
 		}
 
+		// special case - projectmanagers are not allowed to interact with Kyverno policy templates
+		if resourceKind == kubermaticv1.PolicyTemplateKind {
+			return nil, nil
+		}
+
 		return []string{"get", "update", "patch", "delete"}, nil
 	}
 
@@ -746,7 +751,8 @@ func generateVerbsForNamedCBSLKindInNamespace(groupName string) ([]string, error
 func generateVerbsForClusterNamespaceResource(cluster *kubermaticv1.Cluster, groupName, kind string) ([]string, error) {
 	if strings.HasPrefix(groupName, ViewerGroupNamePrefix) &&
 		(kind == kubermaticv1.AddonKindName || kind == kubermaticv1.ConstraintKind || kind == kubermaticv1.RuleGroupKindName ||
-			kind == kubermaticv1.EtcdBackupConfigKindName || kind == kubermaticv1.EtcdRestoreKindName) {
+			kind == kubermaticv1.EtcdBackupConfigKindName || kind == kubermaticv1.EtcdRestoreKindName ||
+			kind == kubermaticv1.PolicyBindingKindName) {
 		return []string{"get", "list"}, nil
 	}
 
