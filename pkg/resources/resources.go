@@ -1118,6 +1118,10 @@ const (
 	MachineAcceleratorFootprintMutatingWebhookPath = "/mutate-machine-accelerator-footprint"
 	// MachineAcceleratorFootprintValidatingWebhookPath is the dedicated Machine footprint validation endpoint.
 	MachineAcceleratorFootprintValidatingWebhookPath = "/validate-machine-accelerator-footprint"
+	// MachineDeploymentSecureBootMutatingWebhookPath is the KubeVirt MachineDeployment Secure Boot defaulting endpoint.
+	MachineDeploymentSecureBootMutatingWebhookPath = "/mutate-machinedeployment-secure-boot"
+	// MachineDeploymentSecureBootValidatingWebhookPath is the KubeVirt MachineDeployment Secure Boot validation endpoint.
+	MachineDeploymentSecureBootValidatingWebhookPath = "/validate-machinedeployment-secure-boot"
 	// AcceleratorAccountingHeartbeatInterval controls how often accounting participants refresh their report.
 	AcceleratorAccountingHeartbeatInterval = time.Minute
 	// AcceleratorAccountingHeartbeatTimeout is the maximum age accepted for an accounting report.

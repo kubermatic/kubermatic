@@ -58,6 +58,7 @@ import (
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/usersshkeys"
 	"k8c.io/kubermatic/v2/pkg/controller/util"
 	"k8c.io/kubermatic/v2/pkg/crd"
+	"k8c.io/kubermatic/v2/pkg/machine/secureboot"
 	"k8c.io/kubermatic/v2/pkg/provider/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/resources"
 	"k8c.io/kubermatic/v2/pkg/resources/certificates"
@@ -228,6 +229,10 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 	}
 
 	if err := r.reconcileAcceleratorFootprintAdmission(ctx, data); err != nil {
+		return err
+	}
+
+	if err := r.reconcileSecureBootAdmission(ctx, data); err != nil {
 		return err
 	}
 
@@ -729,6 +734,41 @@ func (r *reconciler) reconcileAcceleratorFootprintAdmission(ctx context.Context,
 	}
 	if err := r.reconcileAcceleratorValidatingWebhookConfiguration(ctx, data); err != nil {
 		return fmt.Errorf("failed to install Machine accelerator footprint CREATE and UPDATE validation: %w", err)
+	}
+	return nil
+}
+
+// reconcileSecureBootAdmission installs the MachineDeployment Secure Boot webhooks while the
+// datacenter enforces Secure Boot or the Cluster setting is on, and removes them otherwise.
+// Unlike the accelerator webhooks this is not sticky: the policy guards no stored data.
+func (r *reconciler) reconcileSecureBootAdmission(ctx context.Context, data reconcileData) error {
+	policy := secureboot.PolicyFor(data.cluster, r.secureBootEnforcement)
+
+	if !policy.AdmissionActive() {
+		// remove the validating configuration first, so creates are never checked without defaulting
+		objects := []ctrlruntimeclient.Object{
+			&admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: machine.SecureBootWebhookName}},
+			&admissionregistrationv1.MutatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: machine.SecureBootWebhookName}},
+		}
+		for _, object := range objects {
+			if err := r.Delete(ctx, object); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("failed to remove MachineDeployment Secure Boot webhook configuration: %w", err)
+			}
+		}
+		return nil
+	}
+
+	if err := reconciling.ReconcileMutatingWebhookConfigurations(ctx,
+		[]reconciling.NamedMutatingWebhookConfigurationReconcilerFactory{
+			machine.SecureBootMutatingWebhookConfigurationReconciler(data.caCert.Cert, r.namespace),
+		}, "", r); err != nil {
+		return fmt.Errorf("failed to reconcile MachineDeployment Secure Boot mutation: %w", err)
+	}
+	if err := reconciling.ReconcileValidatingWebhookConfigurations(ctx,
+		[]reconciling.NamedValidatingWebhookConfigurationReconcilerFactory{
+			machine.SecureBootValidatingWebhookConfigurationReconciler(data.caCert.Cert, r.namespace),
+		}, "", r); err != nil {
+		return fmt.Errorf("failed to reconcile MachineDeployment Secure Boot validation: %w", err)
 	}
 	return nil
 }
