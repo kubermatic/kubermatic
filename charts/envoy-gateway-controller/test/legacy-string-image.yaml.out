@@ -2,14 +2,18 @@
 # Source: envoy-gateway-controller/charts/gateway/templates/envoy-gateway-serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount
+# Disable token automounting on the ServiceAccount by default to satisfy
+# Kubescape control C-0034. Pods that need Kubernetes API access explicitly
+# enable automountServiceAccountToken in their pod spec.
+automountServiceAccountToken: false
 metadata:
   name: envoy-gateway
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 
 ---
@@ -20,10 +24,10 @@ metadata:
   name: envoy-gateway-config
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 data:
   envoy-gateway.yaml: |
@@ -39,7 +43,7 @@ data:
       kubernetes:
         rateLimitDeployment:
           container:
-            image: docker.io/envoyproxy/ratelimit:8fe6ea42
+            image: docker.io/envoyproxy/ratelimit:5ae0682e
           patch:
             type: StrategicMerge
             value:
@@ -50,7 +54,7 @@ data:
                     - imagePullPolicy: IfNotPresent
                       name: envoy-ratelimit
         shutdownManager:
-          image: docker.io/envoyproxy/gateway:v1.8.6
+          image: docker.io/envoyproxy/gateway:v1.10.0
       type: Kubernetes
 
 ---
@@ -61,10 +65,10 @@ metadata:
   creationTimestamp: null
   name: release-name-gateway-envoy-gateway-role
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 rules:
 - apiGroups:
@@ -145,6 +149,7 @@ rules:
 - apiGroups:
   - gateway.envoyproxy.io
   resources:
+  - envoyproxies/status
   - envoypatchpolicies/status
   - clienttrafficpolicies/status
   - backendtrafficpolicies/status
@@ -193,6 +198,7 @@ rules:
   - patch
   - update
   - watch
+
 ---
 # Source: envoy-gateway-controller/charts/gateway/templates/envoy-gateway-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -200,10 +206,10 @@ kind: ClusterRoleBinding
 metadata:
   name: release-name-gateway-envoy-gateway-rolebinding
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -223,10 +229,10 @@ metadata:
   name: release-name-gateway-infra-manager
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 rules:
 - apiGroups:
@@ -258,9 +264,19 @@ rules:
   - watch
 - apiGroups:
   - autoscaling
-  - policy
   resources:
   - horizontalpodautoscalers
+  verbs:
+  - create
+  - get
+  - list
+  - delete
+  - deletecollection
+  - patch
+  - watch
+- apiGroups:
+  - policy
+  resources:
   - poddisruptionbudgets
   verbs:
   - create
@@ -278,6 +294,8 @@ rules:
   - list
   - get
   - watch
+
+
 ---
 # Source: envoy-gateway-controller/charts/gateway/templates/leader-election-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -286,10 +304,10 @@ metadata:
   name: release-name-gateway-leader-election-role
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 rules:
 - apiGroups:
@@ -323,6 +341,7 @@ rules:
   verbs:
   - create
   - patch
+
 ---
 # Source: envoy-gateway-controller/charts/gateway/templates/infra-manager-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -331,10 +350,10 @@ metadata:
   name: release-name-gateway-infra-manager
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -353,10 +372,10 @@ metadata:
   name: release-name-gateway-leader-election-rolebinding
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -376,10 +395,10 @@ metadata:
   namespace: default
   labels:
     control-plane: envoy-gateway
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   type: ClusterIP
@@ -413,10 +432,10 @@ metadata:
   namespace: default
   labels:
     control-plane: envoy-gateway
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   replicas: 1
@@ -435,6 +454,7 @@ spec:
         app.kubernetes.io/name: gateway
         app.kubernetes.io/instance: release-name
     spec:
+      automountServiceAccountToken: true
       affinity:
         nodeAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
@@ -450,6 +470,13 @@ spec:
         key: only_critical
         operator: Equal
         value: "true"
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - args:
         - server
@@ -469,14 +496,23 @@ spec:
           value: release-name-gateway
         - name: KUBERNETES_CLUSTER_DOMAIN
           value: cluster.local
-        image: docker.io/envoyproxy/gateway:v1.8.6
+        image: docker.io/envoyproxy/gateway:v1.10.0
         imagePullPolicy: IfNotPresent
+        startupProbe:
+          failureThreshold: 30
+          httpGet:
+            path: /healthz
+            port: 8081
+          periodSeconds: 1
+          successThreshold: 1
+          timeoutSeconds: 1
         livenessProbe:
           httpGet:
             path: /healthz
             port: 8081
-          initialDelaySeconds: 15
           periodSeconds: 20
+          successThreshold: 1
+          timeoutSeconds: 1
         name: envoy-gateway
         ports:
         - containerPort: 18000
@@ -493,8 +529,9 @@ spec:
           httpGet:
             path: /readyz
             port: 8081
-          initialDelaySeconds: 5
           periodSeconds: 10
+          successThreshold: 1
+          timeoutSeconds: 1
         resources:
           limits:
             cpu: 500m
@@ -508,6 +545,7 @@ spec:
             drop:
             - ALL
           privileged: false
+          readOnlyRootFilesystem: true
           runAsGroup: 65532
           runAsNonRoot: true
           runAsUser: 65532
@@ -520,6 +558,8 @@ spec:
         - mountPath: /certs
           name: certs
           readOnly: true
+        - mountPath: /var/lib/eg/wasm
+          name: wasm-cache
       imagePullSecrets: []
       serviceAccountName: envoy-gateway
       terminationGracePeriodSeconds: 10
@@ -531,6 +571,10 @@ spec:
       - name: certs
         secret:
           secretName: envoy-gateway
+      # Writable cache for Wasm modules; required because the controller's
+      # root filesystem is read-only by default (readOnlyRootFilesystem).
+      - name: wasm-cache
+        emptyDir: {}
 
 ---
 # Source: envoy-gateway-controller/templates/clienttrafficpolicy.yaml
@@ -547,6 +591,7 @@ spec:
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+
 ---
 # Source: envoy-gateway-controller/templates/backendtrafficpolicy.yaml
 # Copyright 2026 The Kubermatic Kubernetes Platform contributors.
@@ -744,18 +789,23 @@ spec:
 # Source: envoy-gateway-controller/charts/gateway/templates/certgen-rbac.yaml
 apiVersion: v1
 kind: ServiceAccount
+# Disable token automounting on the ServiceAccount by default to satisfy
+# Kubescape control C-0034. Pods that need Kubernetes API access explicitly
+# enable automountServiceAccountToken in their pod spec.
+automountServiceAccountToken: false
 metadata:
   name: release-name-gateway-certgen
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     "helm.sh/hook": pre-install, pre-upgrade
-    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD.
+    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD or Flux.
+
 ---
 # Source: envoy-gateway-controller/charts/gateway/templates/certgen-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -763,14 +813,14 @@ kind: ClusterRole
 metadata:
   name: 'release-name-gateway-certgen:default'
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     "helm.sh/hook": pre-install, pre-upgrade
-    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD.
+    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD or Flux.
 rules:
   - apiGroups:
     - admissionregistration.k8s.io
@@ -789,6 +839,7 @@ rules:
     verbs:
       - update
       - patch
+
 ---
 # Source: envoy-gateway-controller/charts/gateway/templates/certgen-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -796,14 +847,14 @@ kind: ClusterRoleBinding
 metadata:
   name: 'release-name-gateway-certgen:default'
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     "helm.sh/hook": pre-install, pre-upgrade
-    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD.
+    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD or Flux.
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
@@ -821,14 +872,14 @@ metadata:
   name: release-name-gateway-certgen
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     "helm.sh/hook": pre-install, pre-upgrade
-    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD.
+    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD or Flux.
 rules:
 - apiGroups:
   - ""
@@ -838,6 +889,7 @@ rules:
   - get
   - create
   - update
+
 ---
 # Source: envoy-gateway-controller/charts/gateway/templates/certgen-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -846,14 +898,14 @@ metadata:
   name: release-name-gateway-certgen
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     "helm.sh/hook": pre-install, pre-upgrade
-    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD.
+    "helm.sh/hook-weight": "-1"   # Ensure rbac is created before the certgen job when using ArgoCD or Flux.
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
@@ -862,6 +914,7 @@ subjects:
 - kind: ServiceAccount
   name: 'release-name-gateway-certgen'
   namespace: default
+
 ---
 # Source: envoy-gateway-controller/charts/gateway/templates/certgen.yaml
 apiVersion: batch/v1
@@ -870,10 +923,10 @@ metadata:
   name: release-name-gateway-certgen
   namespace: default
   labels:
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     "helm.sh/hook": pre-install, pre-upgrade
@@ -886,6 +939,14 @@ spec:
       labels:
         app: certgen
     spec:
+      automountServiceAccountToken: true
+      securityContext:
+        fsGroup: 65532
+        runAsGroup: 65532
+        runAsNonRoot: true
+        runAsUser: 65532
+        seccompProfile:
+          type: RuntimeDefault
       containers:
       - command:
         - envoy-gateway
@@ -898,7 +959,7 @@ spec:
               fieldPath: metadata.namespace
         - name: KUBERNETES_CLUSTER_DOMAIN
           value: cluster.local
-        image: docker.io/envoyproxy/gateway:v1.8.6
+        image: docker.io/envoyproxy/gateway:v1.10.0
         imagePullPolicy: IfNotPresent
         name: envoy-gateway-certgen
         securityContext:
@@ -929,10 +990,10 @@ metadata:
     "helm.sh/hook-weight": "-1"
   labels:
     app.kubernetes.io/component: topology-injector
-    helm.sh/chart: gateway-v1.8.6
+    helm.sh/chart: gateway-v1.10.0
     app.kubernetes.io/name: gateway
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "v1.8.6"
+    app.kubernetes.io/version: "v1.10.0"
     app.kubernetes.io/managed-by: Helm
 webhooks:
   - name: topology.webhook.gateway.envoyproxy.io
