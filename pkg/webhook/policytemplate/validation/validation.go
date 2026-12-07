@@ -18,10 +18,14 @@ package validation
 
 import (
 	"context"
+	"fmt"
+	"strings"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
+	"k8c.io/kubermatic/v2/pkg/controller/master-controller-manager/rbac"
 	"k8c.io/kubermatic/v2/pkg/validation"
 
+	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -42,7 +46,16 @@ func NewValidator(client ctrlruntimeclient.Client) *validator {
 }
 
 func (v *validator) ValidateCreate(ctx context.Context, obj *kubermaticv1.PolicyTemplate) (admission.Warnings, error) {
-	return nil, v.validate(ctx, obj).ToAggregate()
+	// fail closed: without the admission request the caller cannot be checked
+	req, err := admission.RequestFromContext(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get the admission request: %w", err)
+	}
+
+	allErrs := v.validate(ctx, obj)
+	allErrs = append(allErrs, validateCreator(req.UserInfo.Groups, obj)...)
+
+	return nil, allErrs.ToAggregate()
 }
 
 func (v *validator) ValidateUpdate(ctx context.Context, oldTemplate, newTemplate *kubermaticv1.PolicyTemplate) (admission.Warnings, error) {
@@ -67,4 +80,45 @@ func (v *validator) validate(ctx context.Context, template *kubermaticv1.PolicyT
 	err := validation.ValidatePolicyTemplate(template)
 
 	return err
+}
+
+// validateCreator limits what project members can create. RBAC gives the owners and editors of
+// every project "create" on all PolicyTemplates and cannot limit it by spec, so callers with a
+// KKP project group may only create Project templates for a project they own or edit.
+// Callers without project groups (admins via the KKP API, KKP controllers, cluster admins) did
+// not get the permission from a project and are not restricted.
+func validateCreator(groups []string, template *kubermaticv1.PolicyTemplate) field.ErrorList {
+	if !hasProjectGroup(groups) {
+		return nil
+	}
+
+	specPath := field.NewPath("spec")
+	if template.Spec.Visibility != kubermaticv1.PolicyTemplateVisibilityProject {
+		return field.ErrorList{field.Forbidden(specPath.Child("visibility"),
+			fmt.Sprintf("only administrators can create policy templates with visibility %q", template.Spec.Visibility))}
+	}
+
+	allowedGroups := sets.New(
+		rbac.GenerateActualGroupNameFor(template.Spec.ProjectID, rbac.OwnerGroupNamePrefix),
+		rbac.GenerateActualGroupNameFor(template.Spec.ProjectID, rbac.EditorGroupNamePrefix),
+	)
+	if !allowedGroups.HasAny(groups...) {
+		return field.ErrorList{field.Forbidden(specPath.Child("projectID"),
+			fmt.Sprintf("only owners and editors of project %q can create policy templates for it", template.Spec.ProjectID))}
+	}
+
+	return nil
+}
+
+// hasProjectGroup returns true if a group is a KKP project group, such as "editors-<projectID>".
+func hasProjectGroup(groups []string) bool {
+	for _, group := range groups {
+		for _, prefix := range rbac.AllGroupsPrefixes {
+			if strings.HasPrefix(group, prefix+"-") {
+				return true
+			}
+		}
+	}
+
+	return false
 }

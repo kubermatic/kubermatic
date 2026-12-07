@@ -24,11 +24,14 @@ import (
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 
+	admissionv1 "k8s.io/api/admission/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
 // Minimal valid Kyverno policy spec for testing.
@@ -312,7 +315,7 @@ func TestAdmissionValidationPolicyTemplate(t *testing.T) {
 		for _, tt := range tests {
 			t.Run(tt.name, func(t *testing.T) {
 				t.Parallel()
-				_, err := validator.ValidateCreate(context.Background(), tt.template.DeepCopy())
+				_, err := validator.ValidateCreate(adminRequestContext(), tt.template.DeepCopy())
 				checkErrors(t, tt.name+" [Create]", err, tt.wantErrors, tt.errorPaths)
 			})
 		}
@@ -457,4 +460,135 @@ func testImmutability(t *testing.T, validator *validator) {
 			checkErrors(t, tt.name+" [Update]", err, tt.wantErrors, tt.errorPaths)
 		})
 	}
+}
+
+func TestValidateCreateCaller(t *testing.T) {
+	validator := NewValidator(nil)
+
+	projectTemplate := func(projectID string) *kubermaticv1.PolicyTemplate {
+		return createTestPolicyTemplate("project-template", func(pt *kubermaticv1.PolicyTemplate) {
+			pt.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityProject
+			pt.Spec.ProjectID = projectID
+		})
+	}
+	globalEnforcedTemplate := createTestPolicyTemplate("global-template", func(pt *kubermaticv1.PolicyTemplate) {
+		pt.Spec.Enforced = true
+	})
+	clusterTemplate := createTestPolicyTemplate("cluster-template", func(pt *kubermaticv1.PolicyTemplate) {
+		pt.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityCluster
+	})
+
+	tests := []struct {
+		name       string
+		groups     []string
+		noRequest  bool
+		template   *kubermaticv1.PolicyTemplate
+		wantError  bool
+		errorPaths []string
+	}{
+		{
+			name:      "no admission request in the context is rejected (fail closed)",
+			noRequest: true,
+			template:  projectTemplate("project-a"),
+			wantError: true,
+		},
+		{
+			name:     "caller without project groups (admin, KKP controllers) can create a Global template",
+			groups:   []string{"system:masters", "system:authenticated"},
+			template: globalEnforcedTemplate,
+		},
+		{
+			name:     "owner can create a Project template for their project",
+			groups:   []string{"owners-project-a", "system:authenticated"},
+			template: projectTemplate("project-a"),
+		},
+		{
+			name:     "editor can create a Project template for their project",
+			groups:   []string{"editors-project-a", "system:authenticated"},
+			template: projectTemplate("project-a"),
+		},
+		{
+			name:     "editor of two projects can create a Project template for the second one",
+			groups:   []string{"editors-project-a", "editors-project-b"},
+			template: projectTemplate("project-b"),
+		},
+		{
+			name:       "editor cannot create a Project template for another project",
+			groups:     []string{"editors-project-a"},
+			template:   projectTemplate("project-b"),
+			errorPaths: []string{"spec.projectID"},
+		},
+		{
+			name:       "viewer cannot create a Project template",
+			groups:     []string{"viewers-project-a"},
+			template:   projectTemplate("project-a"),
+			errorPaths: []string{"spec.projectID"},
+		},
+		{
+			name:       "project manager cannot create a Project template",
+			groups:     []string{"projectmanagers-project-a"},
+			template:   projectTemplate("project-a"),
+			errorPaths: []string{"spec.projectID"},
+		},
+		{
+			name:       "editor cannot create a Global template",
+			groups:     []string{"editors-project-a"},
+			template:   globalEnforcedTemplate,
+			errorPaths: []string{"spec.visibility"},
+		},
+		{
+			name:       "owner cannot create a Cluster template",
+			groups:     []string{"owners-project-a"},
+			template:   clusterTemplate,
+			errorPaths: []string{"spec.visibility"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			if !tt.noRequest {
+				ctx = requestContext(admissionv1.Create, "user@example.com", tt.groups...)
+			}
+
+			_, err := validator.ValidateCreate(ctx, tt.template.DeepCopy())
+			checkErrors(t, tt.name, err, tt.wantError || len(tt.errorPaths) > 0, tt.errorPaths)
+		})
+	}
+}
+
+// requestContext returns a context with an admission request, as the webhook server passes it.
+func requestContext(op admissionv1.Operation, username string, groups ...string) context.Context {
+	return admission.NewContextWithRequest(context.Background(), admission.Request{
+		AdmissionRequest: admissionv1.AdmissionRequest{
+			Operation: op,
+			UserInfo: authenticationv1.UserInfo{
+				Username: username,
+				Groups:   groups,
+			},
+		},
+	})
+}
+
+// adminRequestContext returns a create request of a caller without project groups, like the KKP API's privileged client.
+func adminRequestContext() context.Context {
+	return requestContext(admissionv1.Create, "system:serviceaccount:kubermatic:kubermatic-api",
+		"system:serviceaccounts", "system:authenticated")
+}
+
+func TestValidateUpdateIgnoresCaller(t *testing.T) {
+	validator := NewValidator(nil)
+
+	template := createTestPolicyTemplate("project-template", func(pt *kubermaticv1.PolicyTemplate) {
+		pt.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityProject
+		pt.Spec.ProjectID = "project-a"
+	})
+	updated := template.DeepCopy()
+	updated.Spec.Description = "changed"
+
+	// updates are authorized by the per-template RBAC, the webhook does not check the caller
+	ctx := requestContext(admissionv1.Update, "user@example.com", "editors-project-a")
+
+	_, err := validator.ValidateUpdate(ctx, template, updated)
+	checkErrors(t, "update by an editor", err, false, nil)
 }

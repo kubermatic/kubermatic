@@ -891,8 +891,7 @@ func TestEnsureProjectCleanupDeletesPolicyTemplates(t *testing.T) {
 	}
 	assert.NoError(t, target.ensureProjectCleanup(ctx, project))
 
-	// the template's ClusterRoles/Bindings are owned by it, so the garbage collector removes them
-	// in a real cluster; the fake client does not run the garbage collector, so only the templates are checked
+	// the fake client has no garbage collector, so only the templates (not their ClusterRoles) are checked
 	var templates kubermaticv1.PolicyTemplateList
 	assert.NoError(t, fakeMasterClusterClient.List(ctx, &templates))
 

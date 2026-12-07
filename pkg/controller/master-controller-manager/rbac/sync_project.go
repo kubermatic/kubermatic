@@ -455,9 +455,8 @@ func (c *projectController) ensureProjectCleanup(ctx context.Context, project *k
 		return fmt.Errorf("failed to set project phase: %w", err)
 	}
 
-	// Project PolicyTemplates have no ownerRef to their Project, so they are not garbage collected
-	// with it. Delete them explicitly; their per-template ClusterRoles/Bindings are owned by the
-	// template and go with it.
+	// Project PolicyTemplates have no ownerRef to the Project, so delete them explicitly.
+	// Their ClusterRoles/Bindings are owned by the template and are removed with it.
 	if err := deleteProjectPolicyTemplates(ctx, c.client, project.Name); err != nil {
 		return fmt.Errorf("failed to delete policy templates of project: %w", err)
 	}
@@ -541,7 +540,7 @@ func (c *projectController) ensureProjectCleanup(ctx context.Context, project *k
 	return nil
 }
 
-// deleteProjectPolicyTemplates deletes all PolicyTemplates with Project visibility that belong to the given project.
+// deleteProjectPolicyTemplates deletes the Project-visibility PolicyTemplates of the given project.
 func deleteProjectPolicyTemplates(ctx context.Context, client ctrlruntimeclient.Client, projectName string) error {
 	var templates kubermaticv1.PolicyTemplateList
 	if err := client.List(ctx, &templates); err != nil {

@@ -226,16 +226,15 @@ func userClusterMLAEnabled(cluster *kubermaticv1.Cluster) bool {
 	return cluster.Spec.MLA != nil && (cluster.Spec.MLA.MonitoringEnabled || cluster.Spec.MLA.LoggingEnabled)
 }
 
-// isProjectPolicyTemplate returns true for PolicyTemplates with Project visibility.
-// Only those belong to a project (spec.projectID); Global and Cluster templates are managed by admins.
+// isProjectPolicyTemplate returns true for Project-visibility PolicyTemplates, the only ones that
+// belong to a project. Global and Cluster templates are admin-only.
 func isProjectPolicyTemplate(obj ctrlruntimeclient.Object) bool {
 	template, ok := obj.(*kubermaticv1.PolicyTemplate)
 	return ok && template.Spec.Visibility == kubermaticv1.PolicyTemplateVisibilityProject && template.Spec.ProjectID != ""
 }
 
 func getProjectName(obj ctrlruntimeclient.Object) (string, error) {
-	// PolicyTemplates have neither a Project ownerRef nor a project label, the project is
-	// stored in spec.projectID (immutable, enforced by the PolicyTemplate webhook).
+	// PolicyTemplates store their project in spec.projectID (immutable), not in an ownerRef or label.
 	if isProjectPolicyTemplate(obj) {
 		return obj.(*kubermaticv1.PolicyTemplate).Spec.ProjectID, nil
 	}
@@ -1062,9 +1061,8 @@ func (c *resourcesController) ensureRBACRoleBindingForClusterConstraints(ctx con
 	return nil
 }
 
-// ensureRBACRoleForClusterNamespaceResource generates a Role per project group in the cluster namespace
-// that allows the group to work with all objects of the given resource in that namespace. The verbs
-// per group come from generateVerbsForClusterNamespaceResource; groups without verbs get no Role.
+// ensureRBACRoleForClusterNamespaceResource ensures a Role per project group for the given resource
+// in the cluster namespace. Groups without verbs (see generateVerbsForClusterNamespaceResource) get none.
 func (c *resourcesController) ensureRBACRoleForClusterNamespaceResource(ctx context.Context, log *zap.SugaredLogger, projectName string, cluster *kubermaticv1.Cluster, resourceName, kindName string) error {
 	for _, groupPrefix := range AllGroupsPrefixes {
 		skip, generatedRole, err := shouldSkipRBACRoleForClusterNamespaceResource(
