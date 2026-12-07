@@ -2891,7 +2891,7 @@ func TestSyncClusterConstraintsRBAC(t *testing.T) {
 						{
 							APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
 							Resources: []string{kubermaticv1.ConstraintResourceName},
-							Verbs:     []string{"get", "list", "create", "update", "delete"},
+							Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 						},
 					},
 				},
@@ -2907,7 +2907,7 @@ func TestSyncClusterConstraintsRBAC(t *testing.T) {
 						{
 							APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
 							Resources: []string{kubermaticv1.ConstraintResourceName},
-							Verbs:     []string{"get", "list", "create", "update", "delete"},
+							Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 						},
 					},
 				},
@@ -3022,7 +3022,7 @@ func TestSyncClusterConstraintsRBAC(t *testing.T) {
 						{
 							APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
 							Resources: []string{kubermaticv1.ConstraintResourceName},
-							Verbs:     []string{"get", "list", "create", "update", "delete"},
+							Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 						},
 					},
 				},
@@ -3228,7 +3228,7 @@ func TestSyncClusterPolicyBindingsRBAC(t *testing.T) {
 		}
 	}
 
-	writeVerbs := []string{"get", "list", "create", "update", "delete"}
+	writeVerbs := []string{"get", "list", "create", "update", "patch", "delete"}
 	readVerbs := []string{"get", "list"}
 
 	tests := []struct {
@@ -3341,6 +3341,45 @@ func TestSyncClusterPolicyBindingsRBAC(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSyncClusterWithoutNamespaceRBAC(t *testing.T) {
+	ctx := context.Background()
+
+	// a new cluster whose namespace has not been set yet
+	cluster := &kubermaticv1.Cluster{
+		TypeMeta: metav1.TypeMeta{
+			Kind:       "Cluster",
+			APIVersion: "kubermatic.k8c.io/v1",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "clusterid",
+			Labels: map[string]string{"project-id": "my-first-project"},
+		},
+	}
+
+	fakeClient := fake.NewClientBuilder().WithObjects(cluster.DeepCopy()).Build()
+	target := resourcesController{
+		client:     fakeClient,
+		restMapper: getFakeRestMapper(t),
+		objectType: cluster.DeepCopy(),
+		log:        zap.NewNop().Sugar(),
+	}
+
+	_, err := target.Reconcile(ctx, reconcile.Request{NamespacedName: types.NamespacedName{Name: cluster.Name}})
+	assert.NoError(t, err)
+
+	// the helper skips such a cluster on its own as well
+	assert.NoError(t, target.ensureRBACRoleForClusterNamespaceResource(ctx, target.log, "my-first-project", cluster, kubermaticv1.PolicyBindingResourceName, kubermaticv1.PolicyBindingKindName))
+	assert.NoError(t, target.ensureRBACRoleBindingForClusterNamespaceResource(ctx, target.log, "my-first-project", cluster, kubermaticv1.PolicyBindingResourceName, kubermaticv1.PolicyBindingKindName))
+
+	var roles rbacv1.RoleList
+	assert.NoError(t, fakeClient.List(ctx, &roles))
+	assert.Empty(t, roles.Items, "no Role must be created before the cluster namespace is set")
+
+	var roleBindings rbacv1.RoleBindingList
+	assert.NoError(t, fakeClient.List(ctx, &roleBindings))
+	assert.Empty(t, roleBindings.Items, "no RoleBinding must be created before the cluster namespace is set")
 }
 
 func TestSyncProjectPolicyTemplatesRBAC(t *testing.T) {
@@ -4031,7 +4070,7 @@ func TestSyncClusterRuleGroupsRBAC(t *testing.T) {
 						{
 							APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
 							Resources: []string{kubermaticv1.RuleGroupResourceName},
-							Verbs:     []string{"get", "list", "create", "update", "delete"},
+							Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 						},
 					},
 				},
@@ -4047,7 +4086,7 @@ func TestSyncClusterRuleGroupsRBAC(t *testing.T) {
 						{
 							APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
 							Resources: []string{kubermaticv1.RuleGroupResourceName},
-							Verbs:     []string{"get", "list", "create", "update", "delete"},
+							Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 						},
 					},
 				},
@@ -4161,7 +4200,7 @@ func TestSyncClusterRuleGroupsRBAC(t *testing.T) {
 						{
 							APIGroups: []string{kubermaticv1.SchemeGroupVersion.Group},
 							Resources: []string{kubermaticv1.RuleGroupResourceName},
-							Verbs:     []string{"get", "list", "create", "update", "delete"},
+							Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 						},
 					},
 				},

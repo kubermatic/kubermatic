@@ -749,15 +749,12 @@ func generateVerbsForNamedCBSLKindInNamespace(groupName string) ([]string, error
 }
 
 func generateVerbsForClusterNamespaceResource(cluster *kubermaticv1.Cluster, groupName, kind string) ([]string, error) {
-	if strings.HasPrefix(groupName, ViewerGroupNamePrefix) &&
-		(kind == kubermaticv1.AddonKindName || kind == kubermaticv1.ConstraintKind || kind == kubermaticv1.RuleGroupKindName ||
-			kind == kubermaticv1.EtcdBackupConfigKindName || kind == kubermaticv1.EtcdRestoreKindName ||
-			kind == kubermaticv1.PolicyBindingKindName) {
+	if strings.HasPrefix(groupName, ViewerGroupNamePrefix) {
 		return []string{"get", "list"}, nil
 	}
 
 	if strings.HasPrefix(groupName, OwnerGroupNamePrefix) || strings.HasPrefix(groupName, EditorGroupNamePrefix) {
-		return []string{"get", "list", "create", "update", "delete"}, nil
+		return []string{"get", "list", "create", "update", "patch", "delete"}, nil
 	}
 
 	if strings.HasPrefix(groupName, ProjectManagerGroupNamePrefix) {

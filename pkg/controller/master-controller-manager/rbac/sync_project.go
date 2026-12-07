@@ -455,6 +455,13 @@ func (c *projectController) ensureProjectCleanup(ctx context.Context, project *k
 		return fmt.Errorf("failed to set project phase: %w", err)
 	}
 
+	// Project PolicyTemplates have no ownerRef to their Project, so they are not garbage collected
+	// with it. Delete them explicitly; their per-template ClusterRoles/Bindings are owned by the
+	// template and go with it.
+	if err := deleteProjectPolicyTemplates(ctx, c.client, project.Name); err != nil {
+		return fmt.Errorf("failed to delete policy templates of project: %w", err)
+	}
+
 	// remove subjects from Cluster RBAC Bindings for project's resources
 	for _, projectResource := range c.projectResources {
 		if len(projectResource.namespace) > 0 {
@@ -529,6 +536,27 @@ func (c *projectController) ensureProjectCleanup(ctx context.Context, project *k
 
 	if err := kuberneteshelper.TryRemoveFinalizer(ctx, c.client, project, CleanupFinalizerName); err != nil {
 		return fmt.Errorf("failed to remove finalizer from project: %w", err)
+	}
+
+	return nil
+}
+
+// deleteProjectPolicyTemplates deletes all PolicyTemplates with Project visibility that belong to the given project.
+func deleteProjectPolicyTemplates(ctx context.Context, client ctrlruntimeclient.Client, projectName string) error {
+	var templates kubermaticv1.PolicyTemplateList
+	if err := client.List(ctx, &templates); err != nil {
+		return fmt.Errorf("failed to list policy templates: %w", err)
+	}
+
+	for i := range templates.Items {
+		template := &templates.Items[i]
+		if !isProjectPolicyTemplate(template) || template.Spec.ProjectID != projectName || template.DeletionTimestamp != nil {
+			continue
+		}
+
+		if err := client.Delete(ctx, template); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("failed to delete policy template %q: %w", template.Name, err)
+		}
 	}
 
 	return nil

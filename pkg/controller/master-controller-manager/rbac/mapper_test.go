@@ -25,6 +25,7 @@ import (
 	"k8c.io/kubermatic/v2/pkg/resources"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestGenerateVerbsForNamedResources(t *testing.T) {
@@ -465,5 +466,67 @@ func TestGenerateVerbsForNamedResourceInNamespace(t *testing.T) {
 		if !reflect.DeepEqual(actualVerbs, tc.expectedVerbs) || (tc.wantErr && actualError == nil) || (!tc.wantErr && actualError != nil) {
 			t.Errorf("Test: %s - generateVerbsForNamedResourceInNamespace(%q, %q, %q) = %v, %v; expected %v, wantErr: %v", tc.name, tc.groupName, tc.resourceKind, tc.namespace, actualVerbs, actualError, tc.expectedVerbs, tc.wantErr)
 		}
+	}
+}
+
+func TestGenerateVerbsForClusterNamespaceResource(t *testing.T) {
+	cluster := &kubermaticv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "clusterid"}}
+	writeVerbs := []string{"get", "list", "create", "update", "patch", "delete"}
+
+	tests := []struct {
+		name          string
+		groupName     string
+		kind          string
+		expectedVerbs []string
+		wantErr       bool
+	}{
+		{
+			name:          "owners can manage policy bindings",
+			groupName:     "owners-projectID",
+			kind:          kubermaticv1.PolicyBindingKindName,
+			expectedVerbs: writeVerbs,
+		},
+		{
+			name:          "editors can manage constraints",
+			groupName:     "editors-projectID",
+			kind:          kubermaticv1.ConstraintKind,
+			expectedVerbs: writeVerbs,
+		},
+		{
+			name:          "viewers can read policy bindings",
+			groupName:     "viewers-projectID",
+			kind:          kubermaticv1.PolicyBindingKindName,
+			expectedVerbs: []string{"get", "list"},
+		},
+		{
+			name:          "viewers can read a kind that has no special case",
+			groupName:     "viewers-projectID",
+			kind:          "SomeNewKind",
+			expectedVerbs: []string{"get", "list"},
+		},
+		{
+			name:          "projectmanagers get no access",
+			groupName:     "projectmanagers-projectID",
+			kind:          kubermaticv1.PolicyBindingKindName,
+			expectedVerbs: nil,
+		},
+		{
+			name:      "unknown group returns an error",
+			groupName: "unknown-projectID",
+			kind:      kubermaticv1.PolicyBindingKindName,
+			wantErr:   true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			verbs, err := generateVerbsForClusterNamespaceResource(cluster, test.groupName, test.kind)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("unexpected error state, wantErr: %v, err: %v", test.wantErr, err)
+			}
+			if !equality.Semantic.DeepEqual(verbs, test.expectedVerbs) {
+				t.Fatalf("incorrect verbs were returned, got: %v, want: %v", verbs, test.expectedVerbs)
+			}
+		})
 	}
 }
