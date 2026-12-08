@@ -863,6 +863,46 @@ func TestEnsureProjectCleanup(t *testing.T) {
 	}
 }
 
+func TestEnsureProjectCleanupDeletesPolicyTemplates(t *testing.T) {
+	ctx := context.Background()
+	project := test.CreateProject("plan9")
+
+	template := func(name, visibility, projectID string) *kubermaticv1.PolicyTemplate {
+		return &kubermaticv1.PolicyTemplate{
+			ObjectMeta: metav1.ObjectMeta{Name: name},
+			Spec: kubermaticv1.PolicyTemplateSpec{
+				Visibility: visibility,
+				ProjectID:  projectID,
+			},
+		}
+	}
+
+	fakeMasterClusterClient := kubermaticface.NewClientBuilder().WithObjects(
+		project,
+		template("own-project-template", kubermaticv1.PolicyTemplateVisibilityProject, project.Name),
+		template("other-project-template", kubermaticv1.PolicyTemplateVisibilityProject, "other-project"),
+		template("global-template", kubermaticv1.PolicyTemplateVisibilityGlobal, ""),
+	).Build()
+
+	target := projectController{
+		client:     fakeMasterClusterClient,
+		restMapper: getFakeRestMapper(t),
+		log:        zap.NewNop().Sugar(),
+	}
+	assert.NoError(t, target.ensureProjectCleanup(ctx, project))
+
+	// the fake client has no garbage collector, so only the templates (not their ClusterRoles) are checked
+	var templates kubermaticv1.PolicyTemplateList
+	assert.NoError(t, fakeMasterClusterClient.List(ctx, &templates))
+
+	remaining := []string{}
+	for _, pt := range templates.Items {
+		remaining = append(remaining, pt.Name)
+	}
+	assert.ElementsMatch(t, []string{"other-project-template", "global-template"}, remaining,
+		"only the Project templates of the deleted project must be removed")
+}
+
 func TestEnsureProjectClusterRBACRoleForResources(t *testing.T) {
 	tests := []struct {
 		name                          string

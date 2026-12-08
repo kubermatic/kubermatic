@@ -25,6 +25,7 @@ import (
 	"k8c.io/kubermatic/v2/pkg/resources"
 
 	"k8s.io/apimachinery/pkg/api/equality"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestGenerateVerbsForNamedResources(t *testing.T) {
@@ -110,6 +111,32 @@ func TestGenerateVerbsForNamedResources(t *testing.T) {
 			groupName:     "owners-projectID",
 			expectedVerbs: []string{"get"},
 			resourceKind:  "ResourceQuota",
+		},
+
+		// tests for PolicyTemplate named resource
+		{
+			name:          "scenario 13: owners of a project can manage PolicyTemplate named resource",
+			groupName:     "owners-projectID",
+			expectedVerbs: []string{"get", "update", "patch", "delete"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 14: editors of a project can manage PolicyTemplate named resource",
+			groupName:     "editors-projectID",
+			expectedVerbs: []string{"get", "update", "patch", "delete"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 15: viewers of a project can view PolicyTemplate named resource",
+			groupName:     "viewers-projectID",
+			expectedVerbs: []string{"get"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 16: projectmanagers of a project cannot interact with PolicyTemplate named resource",
+			groupName:     "projectmanagers-projectID",
+			expectedVerbs: nil,
+			resourceKind:  "PolicyTemplate",
 		},
 	}
 
@@ -228,6 +255,30 @@ func TestGenerateVerbsForResources(t *testing.T) {
 			groupName:     "viewers-projectID",
 			expectedVerbs: nil,
 			resourceKind:  "GroupProjectBinding",
+		},
+		{
+			name:          "scenario 17: the owners can create PolicyTemplate resources",
+			groupName:     "owners-projectID",
+			expectedVerbs: []string{"create"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 18: the editors can create PolicyTemplate resources",
+			groupName:     "editors-projectID",
+			expectedVerbs: []string{"create"},
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 19: the viewers cannot create PolicyTemplate resources",
+			groupName:     "viewers-projectID",
+			expectedVerbs: nil,
+			resourceKind:  "PolicyTemplate",
+		},
+		{
+			name:          "scenario 20: the projectmanagers cannot create PolicyTemplate resources",
+			groupName:     "projectmanagers-projectID",
+			expectedVerbs: nil,
+			resourceKind:  "PolicyTemplate",
 		},
 	}
 
@@ -415,5 +466,67 @@ func TestGenerateVerbsForNamedResourceInNamespace(t *testing.T) {
 		if !reflect.DeepEqual(actualVerbs, tc.expectedVerbs) || (tc.wantErr && actualError == nil) || (!tc.wantErr && actualError != nil) {
 			t.Errorf("Test: %s - generateVerbsForNamedResourceInNamespace(%q, %q, %q) = %v, %v; expected %v, wantErr: %v", tc.name, tc.groupName, tc.resourceKind, tc.namespace, actualVerbs, actualError, tc.expectedVerbs, tc.wantErr)
 		}
+	}
+}
+
+func TestGenerateVerbsForClusterNamespaceResource(t *testing.T) {
+	cluster := &kubermaticv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "clusterid"}}
+	writeVerbs := []string{"get", "list", "create", "update", "patch", "delete"}
+
+	tests := []struct {
+		name          string
+		groupName     string
+		kind          string
+		expectedVerbs []string
+		wantErr       bool
+	}{
+		{
+			name:          "owners can manage policy bindings",
+			groupName:     "owners-projectID",
+			kind:          kubermaticv1.PolicyBindingKindName,
+			expectedVerbs: writeVerbs,
+		},
+		{
+			name:          "editors can manage constraints",
+			groupName:     "editors-projectID",
+			kind:          kubermaticv1.ConstraintKind,
+			expectedVerbs: writeVerbs,
+		},
+		{
+			name:          "viewers can read policy bindings",
+			groupName:     "viewers-projectID",
+			kind:          kubermaticv1.PolicyBindingKindName,
+			expectedVerbs: []string{"get", "list"},
+		},
+		{
+			name:          "viewers can read a kind that has no special case",
+			groupName:     "viewers-projectID",
+			kind:          "SomeNewKind",
+			expectedVerbs: []string{"get", "list"},
+		},
+		{
+			name:          "projectmanagers get no access",
+			groupName:     "projectmanagers-projectID",
+			kind:          kubermaticv1.PolicyBindingKindName,
+			expectedVerbs: nil,
+		},
+		{
+			name:      "unknown group returns an error",
+			groupName: "unknown-projectID",
+			kind:      kubermaticv1.PolicyBindingKindName,
+			wantErr:   true,
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			verbs, err := generateVerbsForClusterNamespaceResource(cluster, test.groupName, test.kind)
+			if (err != nil) != test.wantErr {
+				t.Fatalf("unexpected error state, wantErr: %v, err: %v", test.wantErr, err)
+			}
+			if !equality.Semantic.DeepEqual(verbs, test.expectedVerbs) {
+				t.Fatalf("incorrect verbs were returned, got: %v, want: %v", verbs, test.expectedVerbs)
+			}
+		})
 	}
 }
