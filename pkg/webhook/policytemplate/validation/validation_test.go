@@ -20,9 +20,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
+	"k8c.io/kubermatic/v2/pkg/test/fake"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
@@ -31,6 +33,8 @@ import (
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
 
@@ -133,7 +137,7 @@ func checkErrors(t *testing.T, name string, err error, wantErrors bool, expected
 }
 
 func TestAdmissionValidationPolicyTemplate(t *testing.T) {
-	validator := NewValidator(nil)
+	validator := NewValidator(fake.NewClientBuilder().Build())
 
 	tests := []struct {
 		name       string
@@ -463,7 +467,14 @@ func testImmutability(t *testing.T, validator *validator) {
 }
 
 func TestValidateCreateCaller(t *testing.T) {
-	validator := NewValidator(nil)
+	// The KKP API impersonates GroupProjectBinding members with "<idp group>-<projectID>".
+	validator := NewValidator(fake.NewClientBuilder().WithObjects(
+		groupProjectBinding("sig-api-ui-editors", "kubermatic:sig-api-ui", "editors", "project-a"),
+		groupProjectBinding("sig-api-ui-owners", "kubermatic:sig-api-ui", "owners", "project-c"),
+		groupProjectBinding("auditors-viewers", "auditors", "viewers", "project-a"),
+		groupProjectBinding("editors-team-editors", "editors-team", "editors", "project-a"),
+		groupProjectBinding("owners-board-viewers", "owners-board", "viewers", "project-a"),
+	).Build())
 
 	projectTemplate := func(projectID string) *kubermaticv1.PolicyTemplate {
 		return createTestPolicyTemplate("project-template", func(pt *kubermaticv1.PolicyTemplate) {
@@ -509,12 +520,12 @@ func TestValidateCreateCaller(t *testing.T) {
 		},
 		{
 			name:     "editor of two projects can create a Project template for the second one",
-			groups:   []string{"editors-project-a", "editors-project-b"},
+			groups:   []string{"editors-project-a", "editors-project-b", "system:authenticated"},
 			template: projectTemplate("project-b"),
 		},
 		{
 			name:       "editor cannot create a Project template for another project",
-			groups:     []string{"editors-project-a"},
+			groups:     []string{"editors-project-a", "system:authenticated"},
 			template:   projectTemplate("project-b"),
 			errorPaths: []string{"spec.projectID"},
 		},
@@ -542,6 +553,72 @@ func TestValidateCreateCaller(t *testing.T) {
 			template:   clusterTemplate,
 			errorPaths: []string{"spec.visibility"},
 		},
+		{
+			name:     "editor via GroupProjectBinding can create a Project template for their project",
+			groups:   []string{"kubermatic:sig-api-ui-project-a", "system:authenticated"},
+			template: projectTemplate("project-a"),
+		},
+		{
+			name:     "owner via GroupProjectBinding can create a Project template for their project",
+			groups:   []string{"kubermatic:sig-api-ui-project-c", "system:authenticated"},
+			template: projectTemplate("project-c"),
+		},
+		{
+			name:       "editor via GroupProjectBinding cannot create a Project template for another project",
+			groups:     []string{"kubermatic:sig-api-ui-project-a", "system:authenticated"},
+			template:   projectTemplate("project-b"),
+			errorPaths: []string{"spec.projectID"},
+		},
+		{
+			name:       "editor via GroupProjectBinding cannot create a Cluster template",
+			groups:     []string{"kubermatic:sig-api-ui-project-a", "system:authenticated"},
+			template:   clusterTemplate,
+			errorPaths: []string{"spec.visibility"},
+		},
+		{
+			name:       "editor via GroupProjectBinding cannot create a Global template",
+			groups:     []string{"kubermatic:sig-api-ui-project-a", "system:authenticated"},
+			template:   globalEnforcedTemplate,
+			errorPaths: []string{"spec.visibility"},
+		},
+		{
+			name:       "viewer via GroupProjectBinding cannot create a Project template",
+			groups:     []string{"auditors-project-a", "system:authenticated"},
+			template:   projectTemplate("project-a"),
+			errorPaths: []string{"spec.projectID"},
+		},
+		{
+			name:     "editor via GroupProjectBinding whose IdP group starts with a role name can create for their project",
+			groups:   []string{"editors-team-project-a", "system:authenticated"},
+			template: projectTemplate("project-a"),
+		},
+		{
+			name:       "viewer via GroupProjectBinding whose IdP group starts with a role name cannot create",
+			groups:     []string{"owners-board-project-a", "system:authenticated"},
+			template:   projectTemplate("project-a"),
+			errorPaths: []string{"spec.projectID"},
+		},
+		{
+			name:       "IdP group bound in other projects gives no role in this project",
+			groups:     []string{"editors-team-project-c", "system:authenticated"},
+			template:   projectTemplate("project-c"),
+			errorPaths: []string{"spec.projectID"},
+		},
+		{
+			name:     "direct viewer who is also an editor via GroupProjectBinding can create for the project",
+			groups:   []string{"kubermatic:sig-api-ui-project-a", "system:authenticated", "viewers-project-a"},
+			template: projectTemplate("project-a"),
+		},
+		{
+			name:     "group that only starts with a role word is not a project group",
+			groups:   []string{"ownership-team", "system:authenticated"},
+			template: globalEnforcedTemplate,
+		},
+		{
+			name:     "group matching no binding is not a project group",
+			groups:   []string{"kubermatic:sig-api-ui-project-b", "system:authenticated"},
+			template: clusterTemplate,
+		},
 	}
 
 	for _, tt := range tests {
@@ -554,6 +631,53 @@ func TestValidateCreateCaller(t *testing.T) {
 			_, err := validator.ValidateCreate(ctx, tt.template.DeepCopy())
 			checkErrors(t, tt.name, err, tt.wantError || len(tt.errorPaths) > 0, tt.errorPaths)
 		})
+	}
+}
+
+func TestValidateCreateFailsWhenGroupProjectBindingsCannotBeListed(t *testing.T) {
+	client := fake.NewClientBuilder().WithInterceptorFuncs(interceptor.Funcs{
+		List: func(_ context.Context, _ ctrlruntimeclient.WithWatch, _ ctrlruntimeclient.ObjectList, _ ...ctrlruntimeclient.ListOption) error {
+			return errors.New("list failed")
+		},
+	}).Build()
+	validator := NewValidator(client)
+
+	template := createTestPolicyTemplate("cluster-template", func(pt *kubermaticv1.PolicyTemplate) {
+		pt.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityCluster
+	})
+	ctx := requestContext(admissionv1.Create, "user@example.com", "kubermatic:sig-api-ui-project-a")
+
+	if _, err := validator.ValidateCreate(ctx, template); err == nil || !strings.Contains(err.Error(), "failed to list GroupProjectBindings") {
+		t.Fatalf("expected the GroupProjectBinding list error, got %v", err)
+	}
+}
+
+func TestValidateCreateWithDuplicateGroupProjectBindings(t *testing.T) {
+	// duplicates from before the GroupProjectBinding webhook rejected them; RBAC grants all of them
+	validator := NewValidator(fake.NewClientBuilder().WithObjects(
+		groupProjectBinding("legacy-1-editors", "legacy", "editors", "project-a"),
+		groupProjectBinding("legacy-2-viewers", "legacy", "viewers", "project-a"),
+	).Build())
+
+	template := createTestPolicyTemplate("project-template", func(pt *kubermaticv1.PolicyTemplate) {
+		pt.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityProject
+		pt.Spec.ProjectID = "project-a"
+	})
+	ctx := requestContext(admissionv1.Create, "user@example.com", "legacy-project-a", "system:authenticated")
+
+	_, err := validator.ValidateCreate(ctx, template)
+	checkErrors(t, "duplicate bindings", err, false, nil)
+}
+
+// groupProjectBinding returns a binding that gives an IdP group a role in a project.
+func groupProjectBinding(name, group, role, projectID string) ctrlruntimeclient.Object {
+	return &kubermaticv1.GroupProjectBinding{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: kubermaticv1.GroupProjectBindingSpec{
+			Group:     group,
+			Role:      role,
+			ProjectID: projectID,
+		},
 	}
 }
 
@@ -577,7 +701,7 @@ func adminRequestContext() context.Context {
 }
 
 func TestValidateUpdateIgnoresCaller(t *testing.T) {
-	validator := NewValidator(nil)
+	validator := NewValidator(fake.NewClientBuilder().Build())
 
 	template := createTestPolicyTemplate("project-template", func(pt *kubermaticv1.PolicyTemplate) {
 		pt.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityProject

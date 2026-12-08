@@ -52,8 +52,13 @@ func (v *validator) ValidateCreate(ctx context.Context, obj *kubermaticv1.Policy
 		return nil, fmt.Errorf("failed to get the admission request: %w", err)
 	}
 
+	creatorErrs, err := v.validateCreator(ctx, req.UserInfo.Groups, obj)
+	if err != nil {
+		return nil, err
+	}
+
 	allErrs := v.validate(ctx, obj)
-	allErrs = append(allErrs, validateCreator(req.UserInfo.Groups, obj)...)
+	allErrs = append(allErrs, creatorErrs...)
 
 	return nil, allErrs.ToAggregate()
 }
@@ -82,43 +87,64 @@ func (v *validator) validate(ctx context.Context, template *kubermaticv1.PolicyT
 	return err
 }
 
-// validateCreator limits what project members can create. RBAC gives the owners and editors of
-// every project "create" on all PolicyTemplates and cannot limit it by spec, so callers with a
-// KKP project group may only create Project templates for a project they own or edit.
-// Callers without project groups (admins via the KKP API, KKP controllers, cluster admins) did
-// not get the permission from a project and are not restricted.
-func validateCreator(groups []string, template *kubermaticv1.PolicyTemplate) field.ErrorList {
-	if !hasProjectGroup(groups) {
-		return nil
+// validateCreator lets project members create only Project templates for a project they own or
+// edit, since RBAC cannot limit "create" by spec. Other callers (admins via the KKP API, KKP
+// controllers, cluster admins) are not restricted.
+func (v *validator) validateCreator(ctx context.Context, groups []string, template *kubermaticv1.PolicyTemplate) (field.ErrorList, error) {
+	bindings := &kubermaticv1.GroupProjectBindingList{}
+	if err := v.client.List(ctx, bindings); err != nil {
+		return nil, fmt.Errorf("failed to list GroupProjectBindings: %w", err)
+	}
+
+	isMember, roles := projectMembership(groups, bindings.Items, template.Spec.ProjectID)
+	if !isMember {
+		return nil, nil
 	}
 
 	specPath := field.NewPath("spec")
 	if template.Spec.Visibility != kubermaticv1.PolicyTemplateVisibilityProject {
 		return field.ErrorList{field.Forbidden(specPath.Child("visibility"),
-			fmt.Sprintf("only administrators can create policy templates with visibility %q", template.Spec.Visibility))}
+			fmt.Sprintf("only administrators can create policy templates with visibility %q", template.Spec.Visibility))}, nil
 	}
 
-	allowedGroups := sets.New(
-		rbac.GenerateActualGroupNameFor(template.Spec.ProjectID, rbac.OwnerGroupNamePrefix),
-		rbac.GenerateActualGroupNameFor(template.Spec.ProjectID, rbac.EditorGroupNamePrefix),
-	)
-	if !allowedGroups.HasAny(groups...) {
+	if !roles.HasAny(rbac.OwnerGroupNamePrefix, rbac.EditorGroupNamePrefix) {
 		return field.ErrorList{field.Forbidden(specPath.Child("projectID"),
-			fmt.Sprintf("only owners and editors of project %q can create policy templates for it", template.Spec.ProjectID))}
+			fmt.Sprintf("only owners and editors of project %q can create policy templates for it", template.Spec.ProjectID))}, nil
 	}
 
-	return nil
+	return nil, nil
 }
 
-// hasProjectGroup returns true if a group is a KKP project group, such as "editors-<projectID>".
-func hasProjectGroup(groups []string) bool {
+// projectMembership returns whether any group comes from a project membership, and the roles
+// the groups carry in the given project. The KKP API impersonates members with
+// "<role>-<projectID>" (UserProjectBinding) or "<idp group>-<projectID>" (GroupProjectBinding).
+func projectMembership(groups []string, bindings []kubermaticv1.GroupProjectBinding, projectID string) (bool, sets.Set[string]) {
+	bindingsByGroup := map[string][]kubermaticv1.GroupProjectBinding{}
+	for _, binding := range bindings {
+		group := fmt.Sprintf("%s-%s", binding.Spec.Group, binding.Spec.ProjectID)
+		bindingsByGroup[group] = append(bindingsByGroup[group], binding)
+	}
+
+	isMember := false
+	roles := sets.New[string]()
+
 	for _, group := range groups {
-		for _, prefix := range rbac.AllGroupsPrefixes {
-			if strings.HasPrefix(group, prefix+"-") {
-				return true
+		for _, binding := range bindingsByGroup[group] {
+			isMember = true
+			if binding.Spec.ProjectID == projectID {
+				roles.Insert(binding.Spec.Role)
+			}
+		}
+
+		for _, role := range rbac.AllGroupsPrefixes {
+			if strings.HasPrefix(group, role+"-") {
+				isMember = true
+			}
+			if group == fmt.Sprintf("%s-%s", role, projectID) {
+				roles.Insert(role)
 			}
 		}
 	}
 
-	return false
+	return isMember, roles
 }
