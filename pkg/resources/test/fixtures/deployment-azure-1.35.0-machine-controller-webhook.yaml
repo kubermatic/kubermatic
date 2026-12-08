@@ -80,7 +80,7 @@ spec:
               fieldPath: metadata.namespace
         - name: PROBER_KUBECONFIG
           value: /etc/kubernetes/worker-kubeconfig/kubeconfig
-        image: quay.io/kubermatic/machine-controller:449c300c6e906007877433ce27bf23b3bd337c8e
+        image: quay.io/kubermatic/machine-controller:b9158810eec3bb3a01576caef379b58e644a6a9c
         livenessProbe:
           failureThreshold: 8
           httpGet:
