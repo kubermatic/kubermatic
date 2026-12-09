@@ -282,6 +282,7 @@ var (
 			newSemver("v1.35.9"),
 			newSemver("v1.35.10"),
 			newSemver("v1.35.11"),
+			newSemver("v1.35.12"),
 		},
 		Updates: []kubermaticv1.Update{
 			// ======= 1.32 =======

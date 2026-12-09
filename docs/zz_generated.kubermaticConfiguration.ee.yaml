@@ -780,6 +780,7 @@ spec:
       - v1.35.9
       - v1.35.10
       - v1.35.11
+      - v1.35.12
   # VerticalPodAutoscaler configures the Kubernetes VPA integration.
   verticalPodAutoscaler:
     admissionController:
