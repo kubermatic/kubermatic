@@ -224,7 +224,7 @@ var (
 	}
 
 	DefaultKubernetesVersioning = kubermaticv1.KubermaticVersioningConfiguration{
-		Default: semver.NewSemverOrDie("v1.36.7"),
+		Default: semver.NewSemverOrDie("v1.36.8"),
 		// NB: We keep all patch releases that we supported, even if there's
 		// an auto-upgrade rule in place. That's because removing a patch
 		// release from this slice can break reconciliation loop for clusters
@@ -273,17 +273,20 @@ var (
 			newSemver("v1.35.9"),
 			newSemver("v1.35.10"),
 			newSemver("v1.35.11"),
+			newSemver("v1.35.12"),
 			// Kubernetes 1.36
 			newSemver("v1.36.3"),
 			newSemver("v1.36.4"),
 			newSemver("v1.36.5"),
 			newSemver("v1.36.6"),
 			newSemver("v1.36.7"),
+			newSemver("v1.36.8"),
 			// Kubernetes 1.37
 			newSemver("v1.37.0"),
 			newSemver("v1.37.1"),
 			newSemver("v1.37.2"),
 			newSemver("v1.37.3"),
+			newSemver("v1.37.4"),
 		},
 		Updates: []kubermaticv1.Update{
 			// ======= 1.32 =======
