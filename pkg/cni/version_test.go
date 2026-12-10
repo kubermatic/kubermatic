@@ -55,6 +55,7 @@ func TestDeprecatedCiliumVersionsAreAllowedButNotSupported(t *testing.T) {
 		"1.17.7",
 		"1.17.12",
 		"1.17.14",
+		"1.17.18",
 		"1.18.2",
 		"1.18.6",
 		"1.18.8",
