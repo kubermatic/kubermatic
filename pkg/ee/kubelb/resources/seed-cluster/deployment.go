@@ -63,7 +63,7 @@ var (
 
 const (
 	imageName = "kubelb-ccm-ee"
-	imageTag  = "v1.5.0"
+	imageTag  = "v1.5.2"
 )
 
 type kubeLBData interface {
