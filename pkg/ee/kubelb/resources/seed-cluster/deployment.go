@@ -63,7 +63,9 @@ var (
 
 const (
 	imageName = "kubelb-ccm-ee"
-	imageTag  = "v1.5.0"
+	// v1.5.2, updated by kkp-bump:
+	// https://github.com/kubermatic/kubelb-ee/releases/tag/v1.5.2
+	imageTag = "v1.5.2"
 )
 
 type kubeLBData interface {
