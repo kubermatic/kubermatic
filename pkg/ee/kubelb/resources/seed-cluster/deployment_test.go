@@ -49,11 +49,11 @@ func TestKubeLBDeploymentImages(t *testing.T) {
 		wantProxyRegistry string
 	}{
 		{
-			name: "defaults", wantCCM: "quay.io/kubermatic/kubelb-ccm-ee:v1.5.0", wantProxyRegistry: "docker.io",
+			name: "defaults", wantCCM: "quay.io/kubermatic/kubelb-ccm-ee:v1.5.2", wantProxyRegistry: "docker.io",
 		},
 		{
 			name: "registry override", overwriteRegistry: "registry.example.com/cache",
-			wantCCM: "registry.example.com/cache/kubermatic/kubelb-ccm-ee:v1.5.0", wantProxyRegistry: "registry.example.com/cache",
+			wantCCM: "registry.example.com/cache/kubermatic/kubelb-ccm-ee:v1.5.2", wantProxyRegistry: "registry.example.com/cache",
 		},
 		{
 			name: "custom CCM repository and tag", overwriteRegistry: "registry.example.com/cache",
@@ -82,7 +82,7 @@ func TestKubeLBDeploymentImages(t *testing.T) {
 			flags := kubeLBFlagValues(container.Args)
 			for name, want := range map[string]string{
 				"tenant-proxy-xds-writer-image":       test.wantCCM,
-				"tenant-proxy-envoy-image":            test.wantProxyRegistry + "/envoyproxy/envoy:distroless-v1.36.4",
+				"tenant-proxy-envoy-image":            test.wantProxyRegistry + "/envoyproxy/envoy:distroless-v1.37.11",
 				"tenant-proxy-shutdown-manager-image": test.wantProxyRegistry + "/envoyproxy/gateway:v1.8.3",
 				"leader-election-namespace":           metav1.NamespaceSystem,
 				"cluster-name":                        "tenant-test-cluster",
@@ -122,7 +122,7 @@ func TestKubeLBDeploymentExtraArgs(t *testing.T) {
 		},
 		{
 			name: "empty cluster map suppresses datacenter args", clusterArgs: map[string]string{},
-			wantEnvoy: "docker.io/envoyproxy/envoy:distroless-v1.36.4",
+			wantEnvoy: "docker.io/envoyproxy/envoy:distroless-v1.37.11",
 		},
 		{
 			name: "cluster overrides defaults and datacenter", clusterArgs: map[string]string{

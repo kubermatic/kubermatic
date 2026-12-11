@@ -39,8 +39,8 @@ func TestGetAdditionalImagesIncludesKubeLB(t *testing.T) {
 		{
 			name: "default images",
 			expectedImages: []string{
-				"quay.io/kubermatic/kubelb-ccm-ee:v1.5.0",
-				"docker.io/envoyproxy/envoy:distroless-v1.36.4",
+				"quay.io/kubermatic/kubelb-ccm-ee:v1.5.2",
+				"docker.io/envoyproxy/envoy:distroless-v1.37.11",
 				"docker.io/envoyproxy/gateway:v1.8.3",
 			},
 		},
@@ -48,8 +48,8 @@ func TestGetAdditionalImagesIncludesKubeLB(t *testing.T) {
 			name:              "registry override",
 			overwriteRegistry: "registry.example.com/mirror",
 			expectedImages: []string{
-				"registry.example.com/mirror/kubermatic/kubelb-ccm-ee:v1.5.0",
-				"registry.example.com/mirror/envoyproxy/envoy:distroless-v1.36.4",
+				"registry.example.com/mirror/kubermatic/kubelb-ccm-ee:v1.5.2",
+				"registry.example.com/mirror/envoyproxy/envoy:distroless-v1.37.11",
 				"registry.example.com/mirror/envoyproxy/gateway:v1.8.3",
 			},
 		},
@@ -97,7 +97,7 @@ func TestGetAdditionalImagesUsesConfiguredKubeLBImage(t *testing.T) {
 	images, err := getAdditionalImagesFromReconcilers(data)
 	require.NoError(t, err)
 	require.Contains(t, images, "registry.example.com/custom/ccm:v1.5.0-custom")
-	require.NotContains(t, images, "quay.io/kubermatic/kubelb-ccm-ee:v1.5.0")
-	require.Contains(t, images, "docker.io/envoyproxy/envoy:distroless-v1.36.4")
+	require.NotContains(t, images, "quay.io/kubermatic/kubelb-ccm-ee:v1.5.2")
+	require.Contains(t, images, "docker.io/envoyproxy/envoy:distroless-v1.37.11")
 	require.Contains(t, images, "docker.io/envoyproxy/gateway:v1.8.3")
 }
