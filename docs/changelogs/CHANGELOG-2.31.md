@@ -1,10 +1,57 @@
 # Kubermatic 2.31
 
+- [v2.31.5](#v2315)
 - [v2.31.4](#v2314)
 - [v2.31.3](#v2313)
 - [v2.31.2](#v2312)
 - [v2.31.1](#v2311)
 - [v2.31.0](#v2310)
+
+## v2.31.5
+
+**GitHub release: [v2.31.5](https://github.com/kubermatic/kubermatic/releases/tag/v2.31.5)**
+
+### Supported Kubernetes Versions
+
+- Add support for k8s patch releases v1.37.4/v1.36.8/v1.35.12 and set default version to v1.36.8 ([#17022](https://github.com/kubermatic/kubermatic/pull/17022))
+- Add support for k8s patch releases v1.37.3/v1.36.7/v1.35.11 and set default version to v1.36.7 ([#17018](https://github.com/kubermatic/kubermatic/pull/17018))
+
+#### Supported Versions
+
+- v1.37.4
+- v1.37.3
+- v1.36.8
+- v1.36.7
+- v1.35.12
+- v1.35.11
+
+### Cloud Providers
+
+#### Hetzner
+
+- The CCM now defaults the load balancer location to the datacenter location. LoadBalancer Services without a Hetzner location or network-zone annotation no longer stay Pending; Services that were stuck will get a load balancer created after the upgrade. New load balancers for Services that set only `load-balancer.hetzner.cloud/network-zone` are now created in the datacenter location; add `load-balancer.hetzner.cloud/location: ""` to keep using the network zone ([#16788](https://github.com/kubermatic/kubermatic/pull/16788))
+
+### Bugfixes
+
+- Cilium 1.17.18 is now accepted as a deprecated CNI version, so clusters using it after an upgrade from KKP 2.30.8 can be updated again ([#17030](https://github.com/kubermatic/kubermatic/pull/17030))
+- Deleting a grafana-dashboards ConfigMap no longer leaves its dashboard behind in project Grafana orgs ([#16739](https://github.com/kubermatic/kubermatic/pull/16739))
+- The Prometheus recording rules for pod CPU and memory requests no longer count completed pods, which could cause false KubeCPUOvercommit and KubeMemOvercommit alerts ([#16939](https://github.com/kubermatic/kubermatic/pull/16939))
+- The `UserClusterPrometheusAbsent` alert no longer fails to evaluate for user clusters that run more than one Prometheus replica ([#16987](https://github.com/kubermatic/kubermatic/pull/16987))
+
+### Updates
+
+- Update machine-controller to [v1.66.8](https://github.com/kubermatic/machine-controller/releases/tag/v1.66.8). Update operating-system-manager to [v1.11.10](https://github.com/kubermatic/operating-system-manager/releases/tag/v1.11.10). Update KubeLB to [v1.5.2](https://docs.kubermatic.com/kubelb/v1.5/release-notes/#v152) ([#17035](https://github.com/kubermatic/kubermatic/pull/17035))
+- Update Go version to 1.26.12 ([#17025](https://github.com/kubermatic/kubermatic/pull/17025))
+
+### Dashboard and API
+
+#### Bugfixes
+
+- Fix cut-off borders and misaligned provider buttons in the cluster creation wizard ([#8532](https://github.com/kubermatic/dashboard/pull/8532))
+
+#### Updates
+
+- Update Go version to 1.26.12 ([#8557](https://github.com/kubermatic/dashboard/pull/8557))
 
 ## v2.31.4
 
