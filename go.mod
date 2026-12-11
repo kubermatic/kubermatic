@@ -84,7 +84,7 @@ require (
 	go.etcd.io/etcd/client/v3 v3.7.4
 	go.etcd.io/etcd/etcdutl/v3 v3.7.4
 	go.uber.org/zap v1.28.0
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/oauth2 v0.37.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/tools v0.52.0
@@ -101,8 +101,8 @@ require (
 	k8c.io/application-catalog-manager v0.0.0-00010101000000-000000000000
 	k8c.io/kubeone v1.12.3
 	k8c.io/kubermatic/sdk/v2 v2.28.1
-	k8c.io/machine-controller/sdk v1.67.1-0.20261208155853-b9158810eec3
-	k8c.io/operating-system-manager v1.12.1-0.20261127115533-5ba27874f350
+	k8c.io/machine-controller/sdk v1.67.1-0.20261211112213-eb0484b627f5
+	k8c.io/operating-system-manager v1.12.1-0.20261211161710-381962f96648
 	k8c.io/reconciler v0.5.0
 	k8s.io/api v0.37.0
 	k8s.io/apiextensions-apiserver v0.37.0
@@ -490,7 +490,7 @@ require (
 	golang.org/x/crypto/openpgp v0.1.0-deprecated // indirect
 	golang.org/x/exp v0.0.0-20260410095643-746e56fc9e2f // indirect
 	golang.org/x/mod v0.42.0 // indirect
-	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/net v0.64.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/term v0.48.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
