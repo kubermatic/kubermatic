@@ -1,8 +1,8 @@
 # KubeLB CCM integration
 
-KKP runs KubeLB EE CCM v1.5.0 in the Seed cluster and manages its RBAC,
+KKP runs KubeLB EE CCM v1.5.2 in the Seed cluster and manages its RBAC,
 SyncSecret CRD and TenantWAFPolicy CRD in the user cluster. The CRDs are sourced
-from the KubeLB EE v1.5.0 CCM chart. In mTLS mode, the tenant proxy runs in the
+from the KubeLB EE v1.5.2 CCM chart. In mTLS mode, the tenant proxy runs in the
 user cluster's `kube-system` namespace.
 
 ## Project defaults
