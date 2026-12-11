@@ -37,11 +37,11 @@ type TenantProxyImages struct {
 	ShutdownManager string
 }
 
-// GetTenantProxyImages returns the KubeLB v1.5.0 proxy images with registry overrides
+// GetTenantProxyImages returns the KubeLB v1.5.2 proxy images with registry overrides
 // applied. Deployment arguments and the mirror inventory must use the same images.
 func GetTenantProxyImages(rewrite registry.ImageRewriter) (TenantProxyImages, error) {
 	// Keep these defaults aligned with kubelb-ee/internal/images/images.go at the CCM release tag.
-	envoy, err := rewrite("docker.io/envoyproxy/envoy:distroless-v1.36.4")
+	envoy, err := rewrite("docker.io/envoyproxy/envoy:distroless-v1.37.11")
 	if err != nil {
 		return TenantProxyImages{}, fmt.Errorf("failed to rewrite KubeLB tenant proxy Envoy image: %w", err)
 	}
