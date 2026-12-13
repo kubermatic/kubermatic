@@ -108,6 +108,11 @@ rules:
 `,
 }
 
+// The tail input changes two fluent-bit defaults that lose audit events: a 32k line limit, where
+// one larger event stops the sidecar from reading audit.log, and starting at the end of an
+// audit.log that kube-apiserver already wrote to before the sidecar started. 2M fits the workload
+// events logged at RequestResponse and keeps fluent-bit well below the sidecar's memory limit.
+// Longer lines are skipped.
 const fluentBitConfigTemplate = `
 {{- if .Service }}
 [SERVICE]
@@ -120,6 +125,9 @@ const fluentBitConfigTemplate = `
     Name    tail
     Path    /var/log/kubernetes/audit/audit.log
     DB      /var/log/kubernetes/audit/fluentbit.db
+    Buffer_Max_Size 2M
+    Skip_Long_Lines On
+    Read_from_Head On
 
 {{- if .Filters }}
 {{- range $filter := .Filters }}
