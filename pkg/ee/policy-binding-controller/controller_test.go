@@ -119,6 +119,43 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		{
+			name:     "changing the template deletes the ClusterPolicy of the old template",
+			binding:  genPolicyBinding(testPolicyName, testClusterNamespace, "new-template"),
+			template: genPolicyTemplate("new-template", false),
+			cluster:  genCluster(testClusterName, true),
+			userObjects: []ctrlruntimeclient.Object{
+				genClusterPolicy("old-template", testPolicyName),
+				genClusterPolicy("other-template", "other-binding"),
+			},
+			validate: func(t *testing.T, seedClient, userClient ctrlruntimeclient.Client, binding *kubermaticv1.PolicyBinding) error {
+				return validateRetargetedClusterPolicies(userClient, "new-template")
+			},
+		},
+		{
+			name: "changing to a namespaced template deletes the ClusterPolicy of the old template",
+			binding: func() *kubermaticv1.PolicyBinding {
+				binding := genPolicyBinding(testPolicyName, testClusterNamespace, "new-template")
+				binding.Spec.KyvernoPolicyNamespace = &kubermaticv1.KyvernoPolicyNamespace{Name: "policy-namespace"}
+				return binding
+			}(),
+			template: genPolicyTemplate("new-template", true),
+			cluster:  genCluster(testClusterName, true),
+			userObjects: []ctrlruntimeclient.Object{
+				genClusterPolicy("old-template", testPolicyName),
+				genClusterPolicy("other-template", "other-binding"),
+			},
+			validate: func(t *testing.T, seedClient, userClient ctrlruntimeclient.Client, binding *kubermaticv1.PolicyBinding) error {
+				ctx := context.Background()
+
+				policy := &kyvernov1.Policy{}
+				if err := userClient.Get(ctx, ctrlruntimeclient.ObjectKey{Namespace: "policy-namespace", Name: "new-template"}, policy); err != nil {
+					return fmt.Errorf("Policy of the new template should be created: %w", err)
+				}
+
+				return validateRetargetedClusterPolicies(userClient, "")
+			},
+		},
+		{
 			name:     "namespaced policy without namespace remains inactive",
 			binding:  genPolicyBinding(testPolicyName, testClusterNamespace, testPolicyName),
 			template: genPolicyTemplate(testPolicyName, true),
@@ -776,6 +813,30 @@ func TestMapClusterToPolicyBindings(t *testing.T) {
 	if len(requests) != 0 {
 		t.Fatalf("expected other cluster to map to no requests, got %v", requests)
 	}
+}
+
+// validateRetargetedClusterPolicies checks that the binding testPolicyName only owns the
+// ClusterPolicy activeName (none if empty) and that ClusterPolicies of other bindings are kept.
+func validateRetargetedClusterPolicies(userClient ctrlruntimeclient.Client, activeName string) error {
+	ctx := context.Background()
+
+	clusterPolicyList := &kyvernov1.ClusterPolicyList{}
+	if err := userClient.List(ctx, clusterPolicyList, ctrlruntimeclient.MatchingLabels{LabelPolicyBinding: testPolicyName}); err != nil {
+		return fmt.Errorf("failed to list ClusterPolicies: %w", err)
+	}
+	var names []string
+	for _, cp := range clusterPolicyList.Items {
+		names = append(names, cp.Name)
+	}
+	if activeName == "" && len(names) != 0 || activeName != "" && (len(names) != 1 || names[0] != activeName) {
+		return fmt.Errorf("expected the binding to own only ClusterPolicy %q, got %v", activeName, names)
+	}
+
+	if err := userClient.Get(ctx, ctrlruntimeclient.ObjectKey{Name: "other-template"}, &kyvernov1.ClusterPolicy{}); err != nil {
+		return fmt.Errorf("ClusterPolicy of another binding should be kept: %w", err)
+	}
+
+	return nil
 }
 
 func genCluster(name string, kyvernoEnabled bool) *kubermaticv1.Cluster {

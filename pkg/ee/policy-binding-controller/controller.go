@@ -318,6 +318,10 @@ func (r *reconciler) reconcileNamespacedPolicy(ctx context.Context, log *zap.Sug
 		log.Error("Failed to delete potentially stale ClusterPolicy", "policyName", template.Name, "error", err)
 	}
 
+	if err := r.deleteStaleClusterPolicies(ctx, log, binding.Name, ""); err != nil {
+		return err
+	}
+
 	policyList := &kyvernov1.PolicyList{}
 	if err := r.userClient.List(ctx, policyList, ctrlruntimeclient.MatchingLabels{LabelPolicyBinding: binding.Name}); err != nil {
 		return fmt.Errorf("failed to list Kyverno Policies for stale cleanup: %w", err)
@@ -344,6 +348,10 @@ func (r *reconciler) reconcileClusterPolicy(ctx context.Context, log *zap.Sugare
 		return fmt.Errorf("failed to reconcile Kyverno ClusterPolicy %s: %w", template.Name, err)
 	}
 
+	if err := r.deleteStaleClusterPolicies(ctx, log, binding.Name, template.Name); err != nil {
+		return err
+	}
+
 	policyList := &kyvernov1.PolicyList{}
 	if err := r.userClient.List(ctx, policyList, ctrlruntimeclient.MatchingLabels{LabelPolicyBinding: binding.Name}); err != nil {
 		return fmt.Errorf("failed to list Kyverno Policies for stale cleanup: %w", err)
@@ -351,6 +359,25 @@ func (r *reconciler) reconcileClusterPolicy(ctx context.Context, log *zap.Sugare
 	for _, p := range policyList.Items {
 		if err := r.userClient.Delete(ctx, &p); ctrlruntimeclient.IgnoreNotFound(err) != nil {
 			log.Error("Failed to delete stale Kyverno Policy", "policyName", p.Name, "namespace", p.Namespace, "error", err)
+		}
+	}
+	return nil
+}
+
+// deleteStaleClusterPolicies deletes the ClusterPolicies of the binding except the one named
+// activeName, for example the ClusterPolicy of the previous template after the binding was
+// changed to another template.
+func (r *reconciler) deleteStaleClusterPolicies(ctx context.Context, log *zap.SugaredLogger, bindingName, activeName string) error {
+	clusterPolicyList := &kyvernov1.ClusterPolicyList{}
+	if err := r.userClient.List(ctx, clusterPolicyList, ctrlruntimeclient.MatchingLabels{LabelPolicyBinding: bindingName}); err != nil {
+		return fmt.Errorf("failed to list Kyverno ClusterPolicies for stale cleanup: %w", err)
+	}
+	for _, cp := range clusterPolicyList.Items {
+		if cp.Name == activeName {
+			continue
+		}
+		if err := r.userClient.Delete(ctx, &cp); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+			log.Error("Failed to delete stale Kyverno ClusterPolicy", "policyName", cp.Name, "error", err)
 		}
 	}
 	return nil
