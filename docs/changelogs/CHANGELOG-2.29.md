@@ -15,6 +15,32 @@
 - [v2.29.13](#v22913)
 - [v2.29.14](#v22914)
 - [v2.29.15](#v22915)
+- [v2.29.16](#v22916)
+
+## v2.29.16
+
+**GitHub release: [v2.29.16](https://github.com/kubermatic/kubermatic/releases/tag/v2.29.16)**
+
+### Cloud Providers
+
+#### Hetzner
+
+- The CCM now defaults the load balancer location to the datacenter location. LoadBalancer Services without a Hetzner location or network-zone annotation no longer stay Pending; Services that were stuck will get a load balancer created after the upgrade. New load balancers for Services that set only `load-balancer.hetzner.cloud/network-zone` are now created in the datacenter location; add `load-balancer.hetzner.cloud/location: ""` to keep using the network zone ([#16788](https://github.com/kubermatic/kubermatic/pull/16788))
+
+### Bugfixes
+
+- The Prometheus recording rules for pod CPU and memory requests no longer count completed pods, which could cause false KubeCPUOvercommit and KubeMemOvercommit alerts ([#16939](https://github.com/kubermatic/kubermatic/pull/16939))
+- The `UserClusterPrometheusAbsent` alert no longer fails to evaluate for user clusters that run more than one Prometheus replica ([#16987](https://github.com/kubermatic/kubermatic/pull/16987))
+
+### Updates
+
+- Update KubeLB to [v1.2.2](https://docs.kubermatic.com/kubelb/v1.2/release-notes/#v122) ([#17037](https://github.com/kubermatic/kubermatic/pull/17037))
+
+### Dashboard and API
+
+#### Bugfixes
+
+- Fix cut-off borders and misaligned provider buttons in the cluster creation wizard ([#8532](https://github.com/kubermatic/dashboard/pull/8532))
 
 ## v2.29.15
 
