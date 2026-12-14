@@ -27,6 +27,7 @@ package policybindingcontroller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"reflect"
 
 	kyvernov1 "github.com/kyverno/kyverno/api/kyverno/v1"
@@ -42,6 +43,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -148,6 +150,15 @@ func policyBindingRelevantClusterChangedPredicate(clusterName string) predicate.
 				return true
 			}
 
+			// The Project of the cluster and its labels decide which templates are allowed.
+			if e.ObjectOld.Labels[kubermaticv1.ProjectIDLabelKey] != e.ObjectNew.Labels[kubermaticv1.ProjectIDLabelKey] {
+				return true
+			}
+
+			if !maps.Equal(e.ObjectOld.Status.InheritedLabels, e.ObjectNew.Status.InheritedLabels) {
+				return true
+			}
+
 			return e.ObjectOld.GetDeletionTimestamp() == nil && e.ObjectNew.GetDeletionTimestamp() != nil
 		},
 		DeleteFunc: func(e ctrlruntimeevent.TypedDeleteEvent[*kubermaticv1.Cluster]) bool {
@@ -229,12 +240,15 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, bind
 	template := &kubermaticv1.PolicyTemplate{}
 	if err := r.seedClient.Get(ctx, ctrlruntimeclient.ObjectKey{Name: binding.Spec.PolicyTemplateRef.Name}, template); err != nil {
 		if apierrors.IsNotFound(err) {
-			binding.SetCondition(kubermaticv1.PolicyBindingConditionTemplateValid, metav1.ConditionFalse, kubermaticv1.PolicyBindingReasonTemplateNotFound, fmt.Sprintf("PolicyTemplate %s not found", binding.Spec.PolicyTemplateRef.Name))
-			binding.SetCondition(kubermaticv1.PolicyBindingConditionReady, metav1.ConditionFalse, kubermaticv1.PolicyBindingReasonTemplateNotFound, "Referenced PolicyTemplate does not exist")
-			binding.SetStatusFields(nil, false)
-			return r.handlePolicyBindingCleanup(ctx, binding)
+			return r.markTemplateNotFoundAndCleanup(ctx, binding)
 		}
 		return err
+	}
+
+	// Template names are global. A template of another Project is handled like a missing one,
+	// so the binding status does not reveal it.
+	if !isTemplateAllowedForCluster(template, cluster) {
+		return r.markTemplateNotFoundAndCleanup(ctx, binding)
 	}
 
 	if template.DeletionTimestamp != nil {
@@ -496,6 +510,47 @@ func mapPolicyToRequest(namespace string) func(ctx context.Context, p *kyvernov1
 		}
 		return []reconcile.Request{{NamespacedName: ctrlruntimeclient.ObjectKey{Namespace: namespace, Name: name}}}
 	}
+}
+
+// markTemplateNotFoundAndCleanup marks the template as missing and removes the binding's Kyverno
+// resources. The binding is kept.
+func (r *reconciler) markTemplateNotFoundAndCleanup(ctx context.Context, binding *kubermaticv1.PolicyBinding) error {
+	binding.SetCondition(kubermaticv1.PolicyBindingConditionTemplateValid, metav1.ConditionFalse, kubermaticv1.PolicyBindingReasonTemplateNotFound, fmt.Sprintf("PolicyTemplate %s not found", binding.Spec.PolicyTemplateRef.Name))
+	binding.SetCondition(kubermaticv1.PolicyBindingConditionReady, metav1.ConditionFalse, kubermaticv1.PolicyBindingReasonTemplateNotFound, "Referenced PolicyTemplate does not exist")
+	// Set before the cleanup, so that a failed cleanup can overwrite it with ApplyFailed.
+	binding.SetCondition(kubermaticv1.PolicyBindingConditionKyvernoPolicyApplied, metav1.ConditionFalse, kubermaticv1.PolicyBindingReasonTemplateNotFound, "Kyverno resources have been deleted because the referenced PolicyTemplate does not exist")
+	binding.SetStatusFields(nil, false)
+	return r.handlePolicyBindingCleanup(ctx, binding)
+}
+
+// isTemplateAllowedForCluster reports whether the PolicyTemplate may be applied to the cluster.
+// Project labels are read from status.inheritedLabels, not from the cluster labels, which users can set.
+func isTemplateAllowedForCluster(template *kubermaticv1.PolicyTemplate, cluster *kubermaticv1.Cluster) bool {
+	switch template.Spec.Visibility {
+	case kubermaticv1.PolicyTemplateVisibilityProject:
+		projectID := cluster.Labels[kubermaticv1.ProjectIDLabelKey]
+		return projectID != "" && template.Spec.ProjectID == projectID
+
+	case kubermaticv1.PolicyTemplateVisibilityGlobal:
+		if template.Spec.Target == nil || isLabelSelectorEmpty(template.Spec.Target.ProjectSelector) {
+			return true
+		}
+
+		selector, err := metav1.LabelSelectorAsSelector(template.Spec.Target.ProjectSelector)
+		if err != nil {
+			return false
+		}
+
+		return selector.Matches(labels.Set(cluster.Status.InheritedLabels))
+
+	default:
+		return false
+	}
+}
+
+// isLabelSelectorEmpty reports whether the selector is nil or has no requirements.
+func isLabelSelectorEmpty(selector *metav1.LabelSelector) bool {
+	return selector == nil || (len(selector.MatchLabels) == 0 && len(selector.MatchExpressions) == 0)
 }
 
 // markBindingInactiveAndCleanup records why a binding is inactive, then removes
