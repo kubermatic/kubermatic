@@ -165,6 +165,24 @@ func getMetricsExposureConfig() string {
   "kyverno_cleanup_controller_deletedobjects_total": {
     "disabledLabelDimensions": ["resource_namespace", "policy_namespace"]
   },
+  "kyverno_generating_policy_execution_duration_seconds": {
+    "disabledLabelDimensions": ["resource_namespace", "resource_request_operation"]
+  },
+  "kyverno_generating_policy_results_total": {
+    "disabledLabelDimensions": ["resource_namespace", "policy_namespace"]
+  },
+  "kyverno_image_validating_policy_execution_duration_seconds": {
+    "disabledLabelDimensions": ["resource_namespace", "resource_request_operation"]
+  },
+  "kyverno_image_validating_policy_results_total": {
+    "disabledLabelDimensions": ["resource_namespace", "policy_namespace"]
+  },
+  "kyverno_mutating_policy_execution_duration_seconds": {
+    "disabledLabelDimensions": ["resource_namespace", "resource_request_operation"]
+  },
+  "kyverno_mutating_policy_results_total": {
+    "disabledLabelDimensions": ["resource_namespace", "policy_namespace"]
+  },
   "kyverno_policy_execution_duration_seconds": {
     "disabledLabelDimensions": ["resource_namespace", "resource_request_operation"]
   },
@@ -172,6 +190,12 @@ func getMetricsExposureConfig() string {
     "disabledLabelDimensions": ["resource_namespace", "policy_namespace"]
   },
   "kyverno_policy_rule_info_total": {
+    "disabledLabelDimensions": ["resource_namespace", "policy_namespace"]
+  },
+  "kyverno_validating_policy_execution_duration_seconds": {
+    "disabledLabelDimensions": ["resource_namespace", "resource_request_operation"]
+  },
+  "kyverno_validating_policy_results_total": {
     "disabledLabelDimensions": ["resource_namespace", "policy_namespace"]
   }
 }`

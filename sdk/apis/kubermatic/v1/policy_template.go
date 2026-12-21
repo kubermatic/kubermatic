@@ -123,13 +123,12 @@ type PolicyTemplateSpec struct {
 
 	// PolicySpec is the policy spec of the Kyverno Policy we want to apply on the cluster.
 	//
-	// The structure of this spec should follow the rules defined in Kyverno
-	// [Writing Policies Docs](https://kyverno.io/docs/writing-policies/).
+	// It must be the spec of a Kyverno ClusterPolicy (kyverno.io/v1), see the
+	// [Kyverno ClusterPolicy docs](https://release-1-19-0.kyverno.io/docs/policy-types/cluster-policy/overview/).
 	//
 	// For example, a simple policy spec could be defined as:
 	//
 	//    policySpec:
-	//      validationFailureAction: Audit
 	//      background: true
 	//      rules:
 	//      - name: check-for-labels
@@ -139,6 +138,7 @@ type PolicyTemplateSpec struct {
 	//              kinds:
 	//              - Pod
 	//        validate:
+	//          failureAction: Audit
 	//          message: "The label `app.kubernetes.io/name` is required."
 	//          pattern:
 	//            metadata:
