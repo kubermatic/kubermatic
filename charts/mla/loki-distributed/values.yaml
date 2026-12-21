@@ -153,11 +153,27 @@ loki:
       prometheus.io/scrape: "true"
       prometheus.io/port: "3100"
 
+  # The query-frontend and the queriers connect through the query-scheduler in Distributed mode,
+  # the query-frontend does not become ready without it.
   queryScheduler:
-    replicas: 0
+    replicas: 1
+    podAnnotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "3100"
 
+  # Queriers and the ruler read the index through the index-gateway in Distributed mode; the chart
+  # always configures the gateway address. The index itself stays in the object store.
   indexGateway:
-    replicas: 0
+    replicas: 1
+    podAnnotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "3100"
+    extraArgs:
+      - -s3.access-key-id=$(rootUser)
+      - -s3.secret-access-key=$(rootPassword)
+    extraEnvFrom:
+      - secretRef:
+          name: minio
 
   compactor:
     replicas: 1

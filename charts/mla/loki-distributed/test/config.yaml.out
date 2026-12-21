@@ -1072,7 +1072,7 @@ metadata:
     app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: query-scheduler
 spec:
-  replicas: 0
+  replicas: 1
   strategy:
     rollingUpdate:
       maxSurge: 0
@@ -1087,6 +1087,8 @@ spec:
     metadata:
       annotations:
         checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
+        prometheus.io/port: "3100"
+        prometheus.io/scrape: "true"
       labels:
         helm.sh/chart: loki-7.0.0
         app.kubernetes.io/name: loki
@@ -1432,7 +1434,7 @@ metadata:
     app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: index-gateway
 spec:
-  replicas: 0
+  replicas: 1
   updateStrategy:
     type: RollingUpdate
   serviceName: loki-distributed-index-gateway-headless
@@ -1446,6 +1448,8 @@ spec:
     metadata:
       annotations:
         checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
+        prometheus.io/port: "3100"
+        prometheus.io/scrape: "true"
       labels:
         helm.sh/chart: loki-7.0.0
         app.kubernetes.io/name: loki
@@ -1470,6 +1474,8 @@ spec:
           args:
             - -config.file=/etc/loki/config/config.yaml
             - -target=index-gateway
+            - -s3.access-key-id=$(rootUser)
+            - -s3.secret-access-key=$(rootPassword)
           ports:
             - name: http-metrics
               containerPort: 3100
@@ -1480,6 +1486,9 @@ spec:
             - name: http-memberlist
               containerPort: 7946
               protocol: TCP
+          envFrom:
+            - secretRef:
+                name: minio
           securityContext:
             allowPrivilegeEscalation: false
             capabilities:
