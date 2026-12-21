@@ -212,17 +212,23 @@ loki:
   memcachedExporter:
     enabled: true
 
+  # The caches are kept small, like the memcached of the previous chart (memcached default of 64MB,
+  # no resource requests). The upstream defaults are 8GiB for the chunks and 1GiB for the results
+  # cache. allocatedMemory is in MB and the memory request/limit is derived from it (1.2x), so
+  # leave some headroom: with exactly 64 a full cache used 72Mi of the 77Mi limit.
+  # Raise it on installations with a lot of log traffic.
   chunksCache:
     enabled: true
-    # upstream default is 8Gi
-    allocatedMemory: 1024
+    allocatedMemory: 128
+    allocatedCPU: 50m
     podAnnotations:
       prometheus.io/scrape: "true"
       prometheus.io/port: "9150"
 
   resultsCache:
     enabled: true
-    allocatedMemory: 1024
+    allocatedMemory: 128
+    allocatedCPU: 50m
     podAnnotations:
       prometheus.io/scrape: "true"
       prometheus.io/port: "9150"
