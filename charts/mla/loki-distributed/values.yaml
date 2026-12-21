@@ -105,7 +105,7 @@ loki:
   ingester:
     replicas: 3
     # Keep the single StatefulSet "loki-distributed-ingester" of the previous chart
-    # so that existing PVCs are re-used.
+    # so that existing PVCs are reused.
     zoneAwareReplication:
       enabled: false
     maxUnavailable: 1

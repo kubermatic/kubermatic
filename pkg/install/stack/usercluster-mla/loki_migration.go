@@ -70,7 +70,7 @@ func newIngesterFlusher(restConfig *rest.Config) ingesterFlusher {
 // for the upgrade to the loki chart. The new chart uses different (immutable) selector labels and
 // StatefulSet/Deployment kinds, so Helm cannot patch the existing workloads in place. The workloads
 // are backed up, the ingesters are flushed and the workloads are deleted. All PersistentVolumeClaims
-// and the data in the object store are kept; the new workloads re-use the claims by name.
+// and the data in the object store are kept; the new workloads reuse the claims by name.
 //
 // It reports whether any workload was migrated. It is safe to call repeatedly, workloads created by
 // the new chart are never touched.
