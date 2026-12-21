@@ -28,7 +28,7 @@ loki:
       reporting_enabled: false
 
     # Loki 3 lowered the default from 30 to 15. User cluster agents turn pod labels into
-    # stream labels and would otherwise get entries rejected silently (see #16797).
+    # stream labels and would otherwise get entries rejected silently (see kubermatic/kubermatic#16797).
     limits_config:
       max_label_names_per_series: 40
       reject_old_samples: false
@@ -37,7 +37,7 @@ loki:
       allow_structured_metadata: false
 
     # Existing periods must never be edited or reordered, otherwise data that was
-    # already written becomes unreadable (see #16804). Any new period must start
+    # already written becomes unreadable (see kubermatic/kubermatic#16804). Any new period must start
     # in the future.
     schemaConfig:
       configs:
