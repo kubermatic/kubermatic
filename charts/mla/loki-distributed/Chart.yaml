@@ -14,12 +14,13 @@
 
 apiVersion: v2
 version: 9.9.9-dev
-appVersion: 2.9.13
-description: Helm chart for Grafana Loki in microservices mode
+appVersion: v3.6.7
+description: "Loki (distributed/microservices mode) for the user cluster MLA stack"
 home: https://grafana.github.io/helm-charts
 icon: https://grafana.com/docs/loki/latest/logo_and_name.png
 maintainers:
-- name: unguiculus
+- name: The Kubermatic Kubernetes Platform contributors
+  email: support@kubermatic.com
 name: loki-distributed
 sources:
 - https://github.com/grafana/loki
@@ -27,6 +28,6 @@ sources:
 - https://grafana.com/docs/loki/latest/
 type: application
 dependencies:
-  - name: loki-distributed
-    version: 0.80.6
+  - name: loki
+    version: 7.0.0
     repository: https://grafana.github.io/helm-charts
