@@ -32,6 +32,8 @@ loki:
     limits_config:
       max_label_names_per_series: 40
       reject_old_samples: false
+      # Loki 3 defaults to 256KB and rejects longer lines; Loki 2.9 accepted any size.
+      max_line_size: 0
       # The index and chunks of existing data use schema v11, which cannot store
       # structured metadata (enabled by default in Loki 3).
       allow_structured_metadata: false
@@ -52,7 +54,9 @@ loki:
             period: 360h
             prefix: loki_chunk_
 
-    memberlistConfig:
+    # Do not use memberlistConfig here: it replaces the chart's embedded default,
+    # including join_members, and the rings would silently fall back to consul.
+    extraMemberlistConfig:
       cluster_label: ""
 
     storage:
@@ -67,9 +71,12 @@ loki:
         insecure: true
 
     storage_config:
+      # Keep the directories of the previous chart: index files that were not shipped
+      # yet live on the retained ingester volumes.
       boltdb_shipper:
-        active_index_directory: /var/loki/boltdb-shipper-active
-        cache_location: /var/loki/boltdb-shipper-cache
+        active_index_directory: /var/loki/index
+        cache_location: /var/loki/cache
+        cache_ttl: 168h
       aws:
         bucketnames: loki
         endpoint: minio:9000
@@ -78,6 +85,14 @@ loki:
 
     commonConfig:
       replication_factor: 3
+
+    ingester:
+      # Loki 3 defaults to gzip
+      chunk_encoding: snappy
+
+    querier:
+      # Loki 3 lowered the default from 10 to 4
+      max_concurrent: 10
 
     compactor:
       working_directory: /tmp/loki/compactor
