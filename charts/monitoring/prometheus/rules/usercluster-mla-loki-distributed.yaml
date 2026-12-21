@@ -57,6 +57,26 @@ groups:
           severity: warning
           resource: loki
           service: loki
+      - alert: LokiQuerySchedulerDown
+        annotations:
+          message: Loki-query-scheduler has disappeared from Prometheus target discovery.
+          runbook_url: https://docs.kubermatic.com/kubermatic/latest/cheat-sheets/alerting-runbook/#alert-lokiqueryschedulerdown
+        expr: absent(up{job="pods",namespace="mla",app_kubernetes_io_component="query-scheduler",app_kubernetes_io_name="loki"} == 1)
+        for: 15m
+        labels:
+          severity: warning
+          resource: loki
+          service: loki
+      - alert: LokiIndexGatewayDown
+        annotations:
+          message: Loki-index-gateway has disappeared from Prometheus target discovery.
+          runbook_url: https://docs.kubermatic.com/kubermatic/latest/cheat-sheets/alerting-runbook/#alert-lokiindexgatewaydown
+        expr: absent(up{job="pods",namespace="mla",app_kubernetes_io_component="index-gateway",app_kubernetes_io_name="loki"} == 1)
+        for: 15m
+        labels:
+          severity: warning
+          resource: loki
+          service: loki
       - alert: LokiCompactorDown
         annotations:
           message: Loki-compactor has disappeared from Prometheus target discovery.
