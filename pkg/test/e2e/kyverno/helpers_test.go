@@ -63,14 +63,45 @@ func newPolicyBinding(bindingNamespace, name, policyNamespace string, namespaced
 	return binding
 }
 
-func newPolicyTemplate(name, policyNamespace string, namespaced, enforced bool) (*kubermaticv1.PolicyTemplate, error) {
+func newPolicyTemplate(name, policyNamespace string, options templateOptions) (*kubermaticv1.PolicyTemplate, error) {
+	rule, err := validateRule(policyNamespace, options.namespaced)
+	if options.generate {
+		rule, err = generateRule()
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	background := options.generate
+	policySpec, err := json.Marshal(kyvernov1.Spec{
+		Background: &background,
+		Rules:      []kyvernov1.Rule{rule},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to marshal Kyverno policy spec: %w", err)
+	}
+
+	return &kubermaticv1.PolicyTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: name},
+		Spec: kubermaticv1.PolicyTemplateSpec{
+			Title:            "Kyverno e2e policy",
+			Description:      "Policy created by the Kyverno integration e2e test.",
+			Visibility:       kubermaticv1.PolicyTemplateVisibilityGlobal,
+			Enforced:         options.enforced,
+			NamespacedPolicy: options.namespaced,
+			PolicySpec:       runtime.RawExtension{Raw: policySpec},
+		},
+	}, nil
+}
+
+func validateRule(policyNamespace string, namespaced bool) (kyvernov1.Rule, error) {
 	pattern, err := json.Marshal(map[string]any{
 		"metadata": map[string]any{
 			"labels": map[string]string{requiredLabelKey: requiredLabelValue},
 		},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal validation pattern: %w", err)
+		return kyvernov1.Rule{}, fmt.Errorf("failed to marshal validation pattern: %w", err)
 	}
 
 	resourceDescription := kyvernov1.ResourceDescription{
@@ -82,34 +113,45 @@ func newPolicyTemplate(name, policyNamespace string, namespaced, enforced bool) 
 	}
 
 	failureAction := kyvernov1.Enforce
-	background := false
-	policySpec, err := json.Marshal(kyvernov1.Spec{
-		Background: &background,
-		Rules: []kyvernov1.Rule{{
-			Name: "require-e2e-label",
-			MatchResources: kyvernov1.MatchResources{
-				Any: kyvernov1.ResourceFilters{{ResourceDescription: resourceDescription}},
-			},
-			Validation: &kyvernov1.Validation{
-				FailureAction: &failureAction,
-				Message:       policyDenyMessage,
-				RawPattern:    &apiextensionsv1.JSON{Raw: pattern},
-			},
-		}},
-	})
+	return kyvernov1.Rule{
+		Name: "require-e2e-label",
+		MatchResources: kyvernov1.MatchResources{
+			Any: kyvernov1.ResourceFilters{{ResourceDescription: resourceDescription}},
+		},
+		Validation: &kyvernov1.Validation{
+			FailureAction: &failureAction,
+			Message:       policyDenyMessage,
+			RawPattern:    &apiextensionsv1.JSON{Raw: pattern},
+		},
+	}, nil
+}
+
+// generateRule creates a ConfigMap in every namespace labelled for generation.
+func generateRule() (kyvernov1.Rule, error) {
+	data, err := json.Marshal(map[string]any{"data": map[string]string{"generated": "true"}})
 	if err != nil {
-		return nil, fmt.Errorf("failed to marshal Kyverno policy spec: %w", err)
+		return kyvernov1.Rule{}, fmt.Errorf("failed to marshal generate data: %w", err)
 	}
 
-	return &kubermaticv1.PolicyTemplate{
-		ObjectMeta: metav1.ObjectMeta{Name: name},
-		Spec: kubermaticv1.PolicyTemplateSpec{
-			Title:            "Kyverno e2e required label",
-			Description:      "Requires a label on ConfigMaps created by the Kyverno integration e2e test.",
-			Visibility:       kubermaticv1.PolicyTemplateVisibilityGlobal,
-			Enforced:         enforced,
-			NamespacedPolicy: namespaced,
-			PolicySpec:       runtime.RawExtension{Raw: policySpec},
+	return kyvernov1.Rule{
+		Name: "generate-e2e-configmap",
+		MatchResources: kyvernov1.MatchResources{
+			Any: kyvernov1.ResourceFilters{{ResourceDescription: kyvernov1.ResourceDescription{
+				Kinds:    []string{"Namespace"},
+				Selector: &metav1.LabelSelector{MatchLabels: map[string]string{requiredLabelKey: generateLabelValue}},
+			}}},
+		},
+		Generation: &kyvernov1.Generation{
+			Synchronize: true,
+			GeneratePattern: kyvernov1.GeneratePattern{
+				ResourceSpec: kyvernov1.ResourceSpec{
+					APIVersion: "v1",
+					Kind:       "ConfigMap",
+					Name:       generatedConfigMapName,
+					Namespace:  "{{request.object.metadata.name}}",
+				},
+				RawData: &apiextensionsv1.JSON{Raw: data},
+			},
 		},
 	}, nil
 }
