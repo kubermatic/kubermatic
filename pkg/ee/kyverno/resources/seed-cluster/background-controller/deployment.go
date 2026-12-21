@@ -111,7 +111,7 @@ func DeploymentReconciler(data kyverno.KyvernoData) reconciling.NamedDeploymentR
 					Name: "uc-admin-kubeconfig",
 					VolumeSource: corev1.VolumeSource{
 						Secret: &corev1.SecretVolumeSource{
-							SecretName: resources.InternalUserClusterAdminKubeconfigSecretName,
+							SecretName: kyverno.KyvernoBackgroundControllerKubeconfigSecretName,
 						},
 					},
 				},
