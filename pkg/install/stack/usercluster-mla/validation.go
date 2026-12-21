@@ -190,16 +190,23 @@ func validateHelmValues(helmValues *yamled.Document, opt stack.DeployOptions) []
 
 	// loki
 
-	if helmValues.Has(yamled.Path{"loki-distributed", "ingester", "persistence", "size"}) ||
-		helmValues.Has(yamled.Path{"loki-distributed", "ingester", "persistence", "storageClass"}) &&
-			!helmValues.Has(yamled.Path{"loki-distributed", "ingester", "persistence", "claims"}) {
-		failures = append(failures, fmt.Errorf("Please use loki-distributed.ingester.persistence.claims to configure persistence in the Loki Ingester"))
+	// The user cluster MLA Loki moved from the deprecated loki-distributed chart to the upstream
+	// loki chart. The values structure is different, so old customizations cannot be applied
+	// silently; they would just be ignored.
+	if helmValues.Has(yamled.Path{"loki-distributed"}) {
+		failures = append(failures, errors.New(`the "loki-distributed" values key was renamed to "loki" and its content follows the structure of the upstream loki chart (https://github.com/grafana/loki/tree/main/production/helm/loki); please migrate your customizations`))
 	}
 
-	if helmValues.Has(yamled.Path{"loki-distributed", "compactor", "persistence", "size"}) ||
-		helmValues.Has(yamled.Path{"loki-distributed", "compactor", "persistence", "storageClass"}) &&
-			!helmValues.Has(yamled.Path{"loki-distributed", "compactor", "persistence", "claims"}) {
-		failures = append(failures, fmt.Errorf("Please use loki-distributed.compactor.persistence.claims to configure persistence in the Loki Ingester"))
+	if helmValues.Has(yamled.Path{"loki", "ingester", "persistence", "size"}) ||
+		helmValues.Has(yamled.Path{"loki", "ingester", "persistence", "storageClass"}) &&
+			!helmValues.Has(yamled.Path{"loki", "ingester", "persistence", "claims"}) {
+		failures = append(failures, errors.New("please use loki.ingester.persistence.claims to configure persistence in the Loki Ingester"))
+	}
+
+	if helmValues.Has(yamled.Path{"loki", "compactor", "persistence", "size"}) ||
+		helmValues.Has(yamled.Path{"loki", "compactor", "persistence", "storageClass"}) &&
+			!helmValues.Has(yamled.Path{"loki", "compactor", "persistence", "claims"}) {
+		failures = append(failures, errors.New("please use loki.compactor.persistence.claims to configure persistence in the Loki Compactor"))
 	}
 
 	return failures
