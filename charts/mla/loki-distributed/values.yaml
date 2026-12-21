@@ -32,8 +32,6 @@ loki:
     limits_config:
       max_label_names_per_series: 40
       reject_old_samples: false
-      # Loki 3 defaults to 256KB and rejects longer lines; Loki 2.9 accepted any size.
-      max_line_size: 0
       # The index and chunks of existing data use schema v11, which cannot store
       # structured metadata (enabled by default in Loki 3).
       allow_structured_metadata: false

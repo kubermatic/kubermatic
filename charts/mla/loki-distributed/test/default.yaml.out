@@ -128,7 +128,6 @@ data:
       allow_structured_metadata: false
       max_cache_freshness_per_query: 10m
       max_label_names_per_series: 40
-      max_line_size: 0
       query_timeout: 300s
       reject_old_samples: false
       reject_old_samples_max_age: 168h
@@ -749,7 +748,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
       labels:
@@ -856,7 +855,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
       labels:
@@ -981,7 +980,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
       labels:
@@ -1087,7 +1086,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
       labels:
         helm.sh/chart: loki-7.0.0
         app.kubernetes.io/name: loki
@@ -1325,7 +1324,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: data,temp
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
@@ -1446,7 +1445,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
       labels:
         helm.sh/chart: loki-7.0.0
         app.kubernetes.io/name: loki
@@ -1556,7 +1555,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
       labels:
@@ -1824,7 +1823,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/config: 1fd68c3515b7c8e5f386f064429a84a207e90bb432075d17bcf6359c28fc8287
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: data,tmp
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
