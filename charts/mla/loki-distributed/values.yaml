@@ -121,7 +121,10 @@ loki:
     persistence:
       enabled: true
       claims:
+        # helm replaces lists as a whole, so accessModes must be repeated here
         - name: data
+          accessModes:
+            - ReadWriteOnce
           size: 10Gi
           storageClass: kubermatic-fast
 

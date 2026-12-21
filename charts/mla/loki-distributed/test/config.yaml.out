@@ -1658,7 +1658,7 @@ spec:
         name: data
       spec:
         accessModes:
-          null
+          - ReadWriteOnce
         storageClassName: kubermatic-fast
         resources:
           requests:
