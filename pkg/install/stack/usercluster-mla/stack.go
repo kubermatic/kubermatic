@@ -376,6 +376,16 @@ func deployLoki(ctx context.Context, logger *logrus.Entry, kubeClient ctrlruntim
 		return fmt.Errorf("failed to check to Helm release: %w", err)
 	}
 
+	// The loki-distributed chart used up to KKP 2.31 was replaced by the loki chart, whose workloads
+	// cannot be patched over the old ones (immutable selectors). Replace them, keeping all data.
+	if release != nil {
+		backupFile := fmt.Sprintf("backup_%s_%s.yaml", LokiReleaseName, time.Now().Format("2006-01-02T150405"))
+
+		if _, err := migrateLegacyLokiWorkloads(ctx, sublogger, kubeClient, newIngesterFlusher(opt.RestConfig), backupFile); err != nil {
+			return fmt.Errorf("failed to migrate the existing Loki workloads: %w", err)
+		}
+	}
+
 	if err := util.DeployHelmChart(ctx, sublogger, helmClient, chart, LokiNamespace, LokiReleaseName, opt.HelmValues, true, opt.ForceHelmReleaseUpgrade, opt.DisableDependencyUpdate, release); err != nil {
 		return fmt.Errorf("failed to deploy Helm release: %w", err)
 	}
