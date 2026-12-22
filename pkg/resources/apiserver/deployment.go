@@ -342,7 +342,6 @@ func getApiserverFlags(
 		"--enable-admission-plugins", strings.Join(sets.List(admissionPlugins), ","),
 		"--admission-control-config-file", "/etc/kubernetes/adm-control/admission-control.yaml",
 		"--external-hostname", address.ExternalName,
-		"--token-auth-file", "/etc/kubernetes/tokens/tokens.csv",
 		"--enable-bootstrap-token-auth",
 		"--service-account-key-file", serviceAccountKeyFile,
 		"--service-cluster-ip-range", strings.Join(cluster.Spec.ClusterNetwork.Services.CIDRBlocks, ","),
@@ -534,11 +533,6 @@ func getVolumeMounts(data *resources.TemplateData, isEncryptionEnabled, isAuditW
 			ReadOnly:  true,
 		},
 		{
-			Name:      resources.TokensSecretName,
-			MountPath: "/etc/kubernetes/tokens",
-			ReadOnly:  true,
-		},
-		{
 			Name:      resources.KubeletClientCertificatesSecretName,
 			MountPath: "/etc/kubernetes/kubelet",
 			ReadOnly:  true,
@@ -660,14 +654,6 @@ func getVolumes(data *resources.TemplateData, isEncryptionEnabled, isAuditEnable
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
 					SecretName: resources.ApiserverTLSSecretName,
-				},
-			},
-		},
-		{
-			Name: resources.TokensSecretName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: resources.TokensSecretName,
 				},
 			},
 		},

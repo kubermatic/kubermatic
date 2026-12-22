@@ -143,10 +143,26 @@ const (
 	// MetricsServerAPIServiceName is the name for the metrics-server APIService.
 	MetricsServerAPIServiceName = "v1beta1.metrics.k8s.io"
 
-	// AdminKubeconfigSecretName is the name for the secret containing the private ca key.
+	// AdminKubeconfigSecretName is the name for the secret containing the admin kubeconfig that users can download.
 	AdminKubeconfigSecretName = "admin-kubeconfig"
 	// ViewerKubeconfigSecretName is the name for the secret containing the viewer kubeconfig.
 	ViewerKubeconfigSecretName = "viewer-kubeconfig"
+	// AdminKubeconfigServiceAccountName is the name of the ServiceAccount in the user cluster's kube-system
+	// namespace whose token is used for the admin kubeconfig.
+	AdminKubeconfigServiceAccountName = "kubermatic-admin-kubeconfig"
+	// AdminKubeconfigTokenSecretName is the name of the ServiceAccount token secret in the user cluster's
+	// kube-system namespace for the admin kubeconfig. Deleting it revokes the admin kubeconfig.
+	AdminKubeconfigTokenSecretName = "kubermatic-admin-kubeconfig-token"
+	// AdminKubeconfigClusterRoleBindingName is the name of the ClusterRoleBinding granting cluster-admin to the admin kubeconfig ServiceAccount.
+	AdminKubeconfigClusterRoleBindingName = "kubermatic:admin-kubeconfig"
+	// ViewerKubeconfigServiceAccountName is the name of the ServiceAccount in the user cluster's kube-system
+	// namespace whose token is used for the viewer kubeconfig.
+	ViewerKubeconfigServiceAccountName = "kubermatic-viewer-kubeconfig"
+	// ViewerKubeconfigTokenSecretName is the name of the ServiceAccount token secret in the user cluster's
+	// kube-system namespace for the viewer kubeconfig. Deleting it revokes the viewer kubeconfig.
+	ViewerKubeconfigTokenSecretName = "kubermatic-viewer-kubeconfig-token"
+	// ViewerKubeconfigClusterRoleBindingName is the name of the ClusterRoleBinding granting read access to the viewer kubeconfig ServiceAccount.
+	ViewerKubeconfigClusterRoleBindingName = "kubermatic:viewer-kubeconfig"
 	// SchedulerKubeconfigSecretName is the name for the secret containing the kubeconfig used by the scheduler.
 	SchedulerKubeconfigSecretName = "scheduler-kubeconfig"
 	// KubeLBCCMCertUsername is the name of the user coming from kubeconfig cert.
@@ -210,10 +226,20 @@ const (
 	KubeletClientCertificatesSecretName = "kubelet-client-certificates"
 	// ServiceAccountKeySecretName is the name for the secret containing the service account key.
 	ServiceAccountKeySecretName = "service-account-key"
+	// LegacyTokensSecretName is the name of the no longer used secret that contained the
+	// static token file for the apiserver. It is only kept to clean it up.
+	LegacyTokensSecretName = "tokens"
+	// LegacyViewerTokenSecretName is the name of the no longer used secret that contained the
+	// static viewer token. It is only kept to clean it up.
+	LegacyViewerTokenSecretName = "viewer-token"
+	// Deprecated: TokensSecretName is the name of the no longer used secret that contained the
+	// static token file for the apiserver. It is only kept to clean it up.
 	// TokensSecretName is the name for the secret containing the user tokens.
-	TokensSecretName = "tokens"
+	TokensSecretName = LegacyTokensSecretName
+	// Deprecated: LegacyViewerTokenSecretName is the name of the no longer used secret that contained the
+	// static viewer token. It is only kept to clean it up.
 	// ViewerTokenSecretName is the name for the secret containing the viewer token.
-	ViewerTokenSecretName = "viewer-token"
+	ViewerTokenSecretName = LegacyViewerTokenSecretName
 	// OpenVPNCASecretName is the name of the secret that contains the OpenVPN CA.
 	OpenVPNCASecretName = "openvpn-ca"
 	// OpenVPNServerCertificatesSecretName is the name for the secret containing the openvpn server certificates.
@@ -418,10 +444,10 @@ const (
 	// NamespaceNodeLease is the namespace where node lease objects are stored.
 	NamespaceNodeLease = "kube-node-lease"
 	// DefaultOwnerReadOnlyMode represents file mode with read permission for owner only.
-	DefaultOwnerReadOnlyMode = 0400
+	DefaultOwnerReadOnlyMode = 0o400
 
 	// DefaultAllReadOnlyMode represents file mode with read permissions for all.
-	DefaultAllReadOnlyMode = 0444
+	DefaultAllReadOnlyMode = 0o444
 
 	// AppLabelKey defines the label key app which should be used within resources.
 	AppLabelKey = "app"
@@ -563,8 +589,10 @@ const (
 	ServiceAccountKeyPublicKey = "sa.pub"
 	// KubeconfigSecretKey kubeconfig.
 	KubeconfigSecretKey = "kubeconfig"
+	// Deprecated: TokensSecretKey is deprecated and should not be used.
 	// TokensSecretKey tokens.csv.
 	TokensSecretKey = "tokens.csv"
+	// Deprecated: ViewerTokenSecretKey is deprecated and should not be used.
 	// ViewerTokenSecretKey viewersToken.
 	ViewerTokenSecretKey = "viewerToken"
 	// OpenVPNCACertKey cert.pem, must match CACertSecretKey, otherwise getClusterCAFromLister doesn't work as it has
@@ -1660,8 +1688,14 @@ func BackupCABundleConfigMapName(cluster *kubermaticv1.Cluster) string {
 // GetEtcdRestoreS3Client returns an S3 client for downloading the backup for a given EtcdRestore.
 // If the EtcdRestore doesn't reference a secret containing the credentials and endpoint and bucket name data,
 // one can optionally be created from a well-known secret and configmap in kube-system, or from a specified backup destination.
-func GetEtcdRestoreS3Client(ctx context.Context, restore *kubermaticv1.EtcdRestore, createSecretIfMissing bool, client ctrlruntimeclient.Client, cluster *kubermaticv1.Cluster,
-	destination *kubermaticv1.BackupDestination) (*minio.Client, string, error) {
+func GetEtcdRestoreS3Client(
+	ctx context.Context,
+	restore *kubermaticv1.EtcdRestore,
+	createSecretIfMissing bool,
+	client ctrlruntimeclient.Client,
+	cluster *kubermaticv1.Cluster,
+	destination *kubermaticv1.BackupDestination,
+) (*minio.Client, string, error) {
 	secretData := make(map[string]string)
 
 	if restore.Spec.BackupDownloadCredentialsSecret != "" {

@@ -286,12 +286,6 @@ func ValidateClusterUpdate(ctx context.Context, newCluster, oldCluster *kubermat
 		allErrs = append(allErrs, field.Forbidden(specPath.Child("cloud"), err.Error()))
 	}
 
-	if address := newCluster.Status.Address; address.AdminToken != "" {
-		if err := kuberneteshelper.ValidateKubernetesToken(address.AdminToken); err != nil {
-			allErrs = append(allErrs, field.Invalid(field.NewPath("address", "adminToken"), address.AdminToken, err.Error()))
-		}
-	}
-
 	// Validate ExternalCloudProvider feature flag immutability.
 	// Once the feature flag is enabled, it must not be disabled.
 	if vOld, v := oldCluster.Spec.Features[kubermaticv1.ClusterFeatureExternalCloudProvider],

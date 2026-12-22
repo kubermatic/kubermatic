@@ -331,15 +331,6 @@ func (td *TemplateDataBuilder) WithKubeVirtAcceleratorQuota(enabled bool) *Templ
 	return td
 }
 
-// GetViewerToken returns the viewer token.
-func (d *TemplateData) GetViewerToken() (string, error) {
-	viewerTokenSecret := &corev1.Secret{}
-	if err := d.client.Get(d.ctx, ctrlruntimeclient.ObjectKey{Name: ViewerTokenSecretName, Namespace: d.cluster.Status.NamespaceName}, viewerTokenSecret); err != nil {
-		return "", err
-	}
-	return string(viewerTokenSecret.Data[ViewerTokenSecretKey]), nil
-}
-
 // CABundle returns the set of CA certificates that should be used
 // for all outgoing communication.
 func (d *TemplateData) CABundle() CABundle {

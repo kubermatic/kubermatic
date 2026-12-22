@@ -63,7 +63,7 @@ func ControllerDeploymentReconciler(data *resources.TemplateData) reconciling.Na
 					Name: "tenantcluster",
 					VolumeSource: corev1.VolumeSource{
 						Secret: &corev1.SecretVolumeSource{
-							SecretName: resources.AdminKubeconfigSecretName,
+							SecretName: resources.InternalUserClusterAdminKubeconfigSecretName,
 						},
 					},
 				},

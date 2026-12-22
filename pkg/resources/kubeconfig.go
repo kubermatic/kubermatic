@@ -39,62 +39,16 @@ const (
 	kubeconfigDefaultAuthInfoKey = "default"
 )
 
-type adminKubeconfigReconcilerData interface {
-	Cluster() *kubermaticv1.Cluster
-	GetRootCA() (*triple.KeyPair, error)
-}
-
-// AdminKubeconfigReconciler returns a function to create/update the secret with the admin kubeconfig.
-func AdminKubeconfigReconciler(data adminKubeconfigReconcilerData) reconciling.NamedSecretReconcilerFactory {
+// TokenKubeconfigReconciler returns a function to create/update a secret containing a kubeconfig
+// that authenticates using the given bearer token (e.g. a ServiceAccount token from the user cluster).
+func TokenKubeconfigReconciler(name string, caCert *x509.Certificate, server, clusterName, token string) reconciling.NamedSecretReconcilerFactory {
 	return func() (string, reconciling.SecretReconciler) {
-		return AdminKubeconfigSecretName, func(se *corev1.Secret) (*corev1.Secret, error) {
+		return name, func(se *corev1.Secret) (*corev1.Secret, error) {
 			if se.Data == nil {
 				se.Data = map[string][]byte{}
 			}
 
-			ca, err := data.GetRootCA()
-			if err != nil {
-				return nil, fmt.Errorf("failed to get cluster ca: %w", err)
-			}
-
-			address := data.Cluster().Status.Address
-			config := GetBaseKubeconfig(ca.Cert, address.URL, data.Cluster().Name)
-			config.AuthInfos = map[string]*clientcmdapi.AuthInfo{
-				kubeconfigDefaultAuthInfoKey: {
-					Token: address.AdminToken,
-				},
-			}
-
-			b, err := clientcmd.Write(*config)
-			if err != nil {
-				return nil, err
-			}
-
-			se.Data[KubeconfigSecretKey] = b
-
-			return se, nil
-		}
-	}
-}
-
-// ViewerKubeconfigReconciler returns a function to create/update the secret with the viewer kubeconfig.
-func ViewerKubeconfigReconciler(data *TemplateData) reconciling.NamedSecretReconcilerFactory {
-	return func() (string, reconciling.SecretReconciler) {
-		return ViewerKubeconfigSecretName, func(se *corev1.Secret) (*corev1.Secret, error) {
-			if se.Data == nil {
-				se.Data = map[string][]byte{}
-			}
-
-			ca, err := data.GetRootCA()
-			if err != nil {
-				return nil, fmt.Errorf("failed to get cluster ca: %w", err)
-			}
-
-			config := GetBaseKubeconfig(ca.Cert, data.Cluster().Status.Address.URL, data.Cluster().Name)
-			token, err := data.GetViewerToken()
-			if err != nil {
-				return nil, fmt.Errorf("failed to get token: %w", err)
-			}
+			config := GetBaseKubeconfig(caCert, server, clusterName)
 			config.AuthInfos = map[string]*clientcmdapi.AuthInfo{
 				kubeconfigDefaultAuthInfoKey: {
 					Token: token,
