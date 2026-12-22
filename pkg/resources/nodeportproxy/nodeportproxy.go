@@ -18,6 +18,7 @@ package nodeportproxy
 
 import (
 	"fmt"
+	"maps"
 	"strings"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
@@ -425,7 +426,8 @@ func FrontLoadBalancerServiceReconciler(data *resources.TemplateData) reconcilin
 			// seed.Spec.NodeportProxy.Annotations is deprecated and should be removed in the future
 			// To avoid breaking changes we still copy these values over to the service annotations
 			if seed.Spec.NodeportProxy.Annotations != nil {
-				s.Annotations = seed.Spec.NodeportProxy.Annotations
+				// Clone the map, as we must not write other annotations into the shared Seed object.
+				s.Annotations = maps.Clone(seed.Spec.NodeportProxy.Annotations)
 			}
 
 			if s.Annotations == nil {
@@ -434,11 +436,10 @@ func FrontLoadBalancerServiceReconciler(data *resources.TemplateData) reconcilin
 
 			// Copy custom annotations specified for the loadBalancer Service. They have a higher precedence then
 			// the common annotations specified in seed.Spec.NodeportProxy.Annotations, which is deprecated.
-			if seed.Spec.NodeportProxy.Envoy.LoadBalancerService.Annotations != nil {
-				for k, v := range seed.Spec.NodeportProxy.Envoy.LoadBalancerService.Annotations {
-					s.Annotations[k] = v
-				}
-			}
+			maps.Copy(s.Annotations, seed.Spec.NodeportProxy.Envoy.LoadBalancerService.Annotations)
+
+			// Annotations configured for this particular cluster take precedence over all Seed-level annotations.
+			maps.Copy(s.Annotations, data.Cluster().Spec.ComponentsOverride.NodePortProxyEnvoy.LoadBalancerService.Annotations)
 
 			// set of Source IP ranges
 			sourceIPList := sets.Set[string]{}
