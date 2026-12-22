@@ -32,7 +32,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
-	fakectrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	ctrlruntimefakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 )
 
 func legacyLokiLabels(component string) map[string]string {
@@ -78,7 +78,7 @@ func TestMigrateLegacyLokiWorkloads(t *testing.T) {
 		newIngester := newLokiStatefulSet("loki-distributed-ingester", map[string]string{
 			"app.kubernetes.io/name": "loki", "app.kubernetes.io/instance": LokiReleaseName, "app.kubernetes.io/component": "ingester",
 		})
-		client := fakectrlruntimeclient.NewClientBuilder().WithObjects(newIngester).Build()
+		client := ctrlruntimefakeclient.NewClientBuilder().WithObjects(newIngester).Build()
 		backup := filepath.Join(t.TempDir(), "backup.yaml")
 
 		flushed := 0
@@ -104,7 +104,7 @@ func TestMigrateLegacyLokiWorkloads(t *testing.T) {
 	})
 
 	t.Run("deletes legacy workloads, keeps volumes and foreign workloads, flushes ingesters, writes backup", func(t *testing.T) {
-		client := fakectrlruntimeclient.NewClientBuilder().WithObjects(
+		client := ctrlruntimefakeclient.NewClientBuilder().WithObjects(
 			newLokiStatefulSet("loki-distributed-ingester", legacyLokiLabels("ingester")),
 			newLokiStatefulSet("loki-distributed-compactor", legacyLokiLabels("compactor")),
 			newLokiStatefulSet("loki-distributed-querier", legacyLokiLabels("querier")),
@@ -173,7 +173,7 @@ func TestMigrateLegacyLokiWorkloads(t *testing.T) {
 	})
 
 	t.Run("a failing flush does not block the migration", func(t *testing.T) {
-		client := fakectrlruntimeclient.NewClientBuilder().WithObjects(
+		client := ctrlruntimefakeclient.NewClientBuilder().WithObjects(
 			newLokiStatefulSet("loki-distributed-ingester", legacyLokiLabels("ingester")),
 			newLokiPod("loki-distributed-ingester-0", legacyLokiLabels("ingester")),
 		).Build()
@@ -195,7 +195,7 @@ func TestMigrateLegacyLokiWorkloads(t *testing.T) {
 			WhenDeleted: appsv1.DeletePersistentVolumeClaimRetentionPolicyType,
 			WhenScaled:  appsv1.RetainPersistentVolumeClaimRetentionPolicyType,
 		}
-		client := fakectrlruntimeclient.NewClientBuilder().WithObjects(sts).Build()
+		client := ctrlruntimefakeclient.NewClientBuilder().WithObjects(sts).Build()
 
 		migrated, err := migrateLegacyLokiWorkloads(context.Background(), logger, client, func(context.Context, types.NamespacedName) error {
 			t.Error("flush must not run")
