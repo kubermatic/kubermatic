@@ -18,6 +18,7 @@ package userprojectbinding
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"go.uber.org/zap"
@@ -288,5 +289,40 @@ func TestReconcileMarksBindingAsResolved(t *testing.T) {
 
 	if updatedBinding.Annotations[userResolvedAnnotation] != "true" {
 		t.Fatal("expected binding to be marked as resolved")
+	}
+}
+
+// failingReader fails every Get with err.
+type failingReader struct {
+	ctrlruntimeclient.Reader
+	err error
+}
+
+func (r failingReader) Get(context.Context, ctrlruntimeclient.ObjectKey, ctrlruntimeclient.Object, ...ctrlruntimeclient.GetOption) error {
+	return r.err
+}
+
+func TestReconcileKeepsBindingIfLiveProjectReadFails(t *testing.T) {
+	ctx := context.Background()
+
+	binding := test.CreateExpectedOwnerBinding("James Bond", thunderball)
+
+	kubermaticFakeClient := fake.
+		NewClientBuilder().
+		WithObjects(binding, jamesBond). // the project is missing in the cache
+		Build()
+
+	readErr := errors.New("connection refused")
+	target := reconcileSyncProjectBinding{
+		Client:    kubermaticFakeClient,
+		apiReader: failingReader{err: readErr},
+	}
+
+	if err := target.reconcile(ctx, zap.NewNop().Sugar(), binding); !errors.Is(err, readErr) {
+		t.Fatalf("expected error %v, got %v", readErr, err)
+	}
+
+	if err := kubermaticFakeClient.Get(ctx, ctrlruntimeclient.ObjectKey{Name: binding.Name}, &kubermaticv1.UserProjectBinding{}); err != nil {
+		t.Fatalf("expected binding to still exist, but got: %v", err)
 	}
 }
