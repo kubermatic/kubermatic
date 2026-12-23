@@ -27,10 +27,12 @@ limitations under the License.
 package testenv
 
 import (
+	"sync"
 	"testing"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/crd"
+	"k8c.io/kubermatic/v2/pkg/test/testcleanup"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -71,8 +73,9 @@ func WithValidatingWebhooks(configs ...*admissionregistrationv1.ValidatingWebhoo
 	}
 }
 
-// Start starts a control plane and stops it when the test ends. Each call returns an independent
-// environment, so a test can call it twice to get a master and a seed cluster.
+// Start starts a control plane and stops it when the test ends, or when the process receives
+// SIGINT or SIGTERM. Each call returns an independent environment, so a test can call it twice
+// to get a master and a seed cluster.
 func Start(t testing.TB, opts ...Option) *Environment {
 	t.Helper()
 
@@ -108,14 +111,7 @@ func Start(t testing.TB, opts ...Option) *Environment {
 		opt(env)
 	}
 
-	// registered before Start, because a failed Start can leave etcd or kube-apiserver running
-	t.Cleanup(func() {
-		if err := env.Stop(); err != nil {
-			t.Errorf("failed to stop test environment: %v", err)
-		}
-	})
-
-	cfg, err := env.Start()
+	cfg, err := startUntilTestEnds(t, env)
 	if err != nil {
 		t.Fatalf("failed to start test environment (KUBEBUILDER_ASSETS must point to the envtest binaries): %v", err)
 	}
@@ -135,4 +131,20 @@ func Start(t testing.TB, opts ...Option) *Environment {
 			CertDir: env.WebhookInstallOptions.LocalServingCertDir,
 		},
 	}
+}
+
+func startUntilTestEnds(t testing.TB, env *envtest.Environment) (*rest.Config, error) {
+	var starting sync.Mutex
+	starting.Lock()
+	defer starting.Unlock()
+
+	// registered before Start, because a failed Start can leave etcd or kube-apiserver running
+	testcleanup.Register(t, func() error {
+		starting.Lock()
+		defer starting.Unlock()
+
+		return env.Stop()
+	})
+
+	return env.Start()
 }
