@@ -149,6 +149,11 @@ func TestNodesRemainUntilInClusterResourcesAreGone(t *testing.T) {
 			cluster: getClusterWithFinalizer(clusterName, kubermaticv1.InClusterPVCleanupFinalizer),
 			objects: []ctrlruntimeclient.Object{&corev1.PersistentVolume{}},
 		},
+		{
+			name:    "Nodes remain because retained PV finalizer exists",
+			cluster: getClusterWithFinalizer(clusterName, kubermaticv1.InClusterRetainedPVCleanupFinalizer),
+			objects: []ctrlruntimeclient.Object{&corev1.PersistentVolume{}},
+		},
 	}
 
 	for idx := range testCases {
@@ -187,6 +192,141 @@ func TestNodesRemainUntilInClusterResourcesAreGone(t *testing.T) {
 			}
 			if len(resultingMachines.Items) < 1 {
 				t.Errorf("machines got deleted before in-cluster cleanup was done")
+			}
+		})
+	}
+}
+
+func getPV(name string, dynamicallyProvisioned bool, policy corev1.PersistentVolumeReclaimPolicy, phase corev1.PersistentVolumePhase) *corev1.PersistentVolume {
+	pv := &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: name,
+		},
+		Spec: corev1.PersistentVolumeSpec{
+			PersistentVolumeReclaimPolicy: policy,
+		},
+		Status: corev1.PersistentVolumeStatus{
+			Phase: phase,
+		},
+	}
+
+	if dynamicallyProvisioned {
+		pv.Annotations = map[string]string{AnnDynamicallyProvisioned: "pd.csi.storage.gke.io"}
+	}
+
+	return pv
+}
+
+func TestCleanupVolumesRetainedPVs(t *testing.T) {
+	testCases := []struct {
+		name              string
+		deleteRetainedPVs bool
+		objects           []ctrlruntimeclient.Object
+		// expectedPolicies maps PV names to their expected reclaim policy after the cleanup.
+		expectedPolicies    map[string]corev1.PersistentVolumeReclaimPolicy
+		expectedRequeue     bool
+		expectedDeletedPVCs bool
+	}{
+		{
+			name:              "retained PVs are left alone without the retained PV finalizer",
+			deleteRetainedPVs: false,
+			objects: []ctrlruntimeclient.Object{
+				getPV("dynamic-retain-released", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeReleased),
+			},
+			expectedPolicies: map[string]corev1.PersistentVolumeReclaimPolicy{
+				"dynamic-retain-released": corev1.PersistentVolumeReclaimRetain,
+			},
+			expectedRequeue: false,
+		},
+		{
+			name:              "dynamically provisioned retained PVs are switched to Delete",
+			deleteRetainedPVs: true,
+			objects: []ctrlruntimeclient.Object{
+				getPV("dynamic-retain-bound", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeBound),
+				getPV("dynamic-retain-released", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeReleased),
+				getPV("dynamic-delete", true, corev1.PersistentVolumeReclaimDelete, corev1.VolumeBound),
+				getPV("static-retain", false, corev1.PersistentVolumeReclaimRetain, corev1.VolumeReleased),
+			},
+			expectedPolicies: map[string]corev1.PersistentVolumeReclaimPolicy{
+				"dynamic-retain-bound":    corev1.PersistentVolumeReclaimDelete,
+				"dynamic-retain-released": corev1.PersistentVolumeReclaimDelete,
+				"dynamic-delete":          corev1.PersistentVolumeReclaimDelete,
+				"static-retain":           corev1.PersistentVolumeReclaimRetain,
+			},
+			expectedRequeue: true,
+		},
+		{
+			name:              "already released retained PV without any PVC is switched to Delete",
+			deleteRetainedPVs: true,
+			objects: []ctrlruntimeclient.Object{
+				getPV("dynamic-retain-released", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeReleased),
+			},
+			expectedPolicies: map[string]corev1.PersistentVolumeReclaimPolicy{
+				"dynamic-retain-released": corev1.PersistentVolumeReclaimDelete,
+			},
+			expectedRequeue: true,
+		},
+		{
+			name:              "PVCs are deleted together with switching retained PVs",
+			deleteRetainedPVs: true,
+			objects: []ctrlruntimeclient.Object{
+				&corev1.PersistentVolumeClaim{ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: "my-pvc"}},
+				getPV("dynamic-retain-bound", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeBound),
+			},
+			expectedPolicies: map[string]corev1.PersistentVolumeReclaimPolicy{
+				"dynamic-retain-bound": corev1.PersistentVolumeReclaimDelete,
+			},
+			expectedRequeue:     true,
+			expectedDeletedPVCs: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			userClusterClient := fake.
+				NewClientBuilder().
+				WithScheme(testScheme).
+				WithObjects(tc.objects...).
+				Build()
+
+			d := &Deletion{
+				recorder: &events.FakeRecorder{},
+				userClusterClientGetter: func() (ctrlruntimeclient.Client, error) {
+					return userClusterClient, nil
+				},
+			}
+
+			cluster := getClusterWithFinalizer("cluster")
+
+			requeue, err := d.cleanupVolumes(ctx, zap.NewNop().Sugar(), cluster, tc.deleteRetainedPVs)
+			if err != nil {
+				t.Fatalf("cleanupVolumes failed: %v", err)
+			}
+
+			if requeue != tc.expectedRequeue {
+				t.Errorf("expected requeue=%v, got %v", tc.expectedRequeue, requeue)
+			}
+
+			for name, expected := range tc.expectedPolicies {
+				pv := &corev1.PersistentVolume{}
+				if err := userClusterClient.Get(ctx, types.NamespacedName{Name: name}, pv); err != nil {
+					t.Fatalf("failed to get PV %s: %v", name, err)
+				}
+
+				if pv.Spec.PersistentVolumeReclaimPolicy != expected {
+					t.Errorf("expected PV %s to have reclaim policy %s, got %s", name, expected, pv.Spec.PersistentVolumeReclaimPolicy)
+				}
+			}
+
+			pvcs := &corev1.PersistentVolumeClaimList{}
+			if err := userClusterClient.List(ctx, pvcs); err != nil {
+				t.Fatalf("failed to list PVCs: %v", err)
+			}
+
+			if deleted := len(pvcs.Items) == 0; tc.expectedDeletedPVCs && !deleted {
+				t.Errorf("expected PVCs to be deleted, but %d remain", len(pvcs.Items))
 			}
 		})
 	}

@@ -151,7 +151,12 @@ func (r *Reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, clus
 		log.Debug("Cleaning up cloud provider")
 
 		// in-cluster resources, like nodes, are still being cleaned up
-		if kuberneteshelper.HasAnyFinalizer(cluster, kubermaticv1.InClusterLBCleanupFinalizer, kubermaticv1.InClusterPVCleanupFinalizer, kubermaticv1.NodeDeletionFinalizer) {
+		if kuberneteshelper.HasAnyFinalizer(cluster,
+			kubermaticv1.InClusterLBCleanupFinalizer,
+			kubermaticv1.InClusterPVCleanupFinalizer,
+			kubermaticv1.InClusterRetainedPVCleanupFinalizer,
+			kubermaticv1.NodeDeletionFinalizer,
+		) {
 			log.Debug("Cluster still has in-cluster cleanup finalizers, retrying later")
 			return &reconcile.Result{RequeueAfter: 5 * time.Second}, nil
 		}
