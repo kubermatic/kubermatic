@@ -175,9 +175,11 @@ func controlPlanePIDs(t *testing.T, tmpDir string) []int {
 		t.Fatalf("failed to list processes: %v", err)
 	}
 
+	etcdOrAPIServerDirFlag := "-dir=" + tmpDir + "/k8s_test_framework_"
+
 	var pids []int
 	for line := range strings.Lines(string(output)) {
-		if !strings.Contains(line, tmpDir) {
+		if !strings.Contains(line, etcdOrAPIServerDirFlag) {
 			continue
 		}
 		pid, err := strconv.Atoi(strings.Fields(line)[0])

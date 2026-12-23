@@ -31,10 +31,12 @@ import (
 // Register runs fn when the test ends, like t.Cleanup, or when the process receives SIGINT or
 // SIGTERM. fn runs at most once, whichever comes first.
 //
-// After a signal, the registered functions of all tests run, newest first, and the process exits
-// with code 1. It does not wait for plain t.Cleanup and deferred functions. Further signals are
-// ignored, unless the test handles signals itself, for example with SetupSignalHandler. So fn
-// should limit its own run time. fn does not run after a go test -timeout.
+// After a signal, the registered functions of all tests run and the process exits with code 1. It
+// does not wait for plain t.Cleanup and deferred functions. Functions of one test run newest first,
+// functions of parallel tests can overlap. Further signals are ignored, unless the test handles
+// signals itself, for example with SetupSignalHandler. So fn should limit its own run time.
+//
+// fn does not run if go test -timeout expires or if another test or goroutine panics.
 //
 // The test can still be running when the signal arrives, so fn must not use t. It must also not
 // use t.Context(), which is already canceled when the test ends. To delete objects in a cluster,
