@@ -55,9 +55,9 @@ var controllerResourceRequirements = map[string]*corev1.ResourceRequirements{
 }
 
 const (
-	// v1.12.0-6-g5ba27874f350 (6 commits after v1.12.0), updated by kkp-bump:
-	// https://github.com/kubermatic/operating-system-manager/compare/v1.12.0...5ba27874f3505aa5fe13ce6b99e7226deaa4ce2e
-	Tag = "5ba27874f3505aa5fe13ce6b99e7226deaa4ce2e"
+	// v1.12.0-10-gd95684bfff17 (10 commits after v1.12.0), updated by kkp-bump:
+	// https://github.com/kubermatic/operating-system-manager/compare/v1.12.0...d95684bfff179e99d23cfbb3be15dd9ab43dee5b
+	Tag = "d95684bfff179e99d23cfbb3be15dd9ab43dee5b"
 )
 
 type operatingSystemManagerData interface {
