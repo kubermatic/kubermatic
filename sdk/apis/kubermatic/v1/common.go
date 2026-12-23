@@ -58,6 +58,10 @@ const (
 	InClusterPVCleanupFinalizer = "kubermatic.k8c.io/cleanup-in-cluster-pv"
 	// InClusterLBCleanupFinalizer indicates that the LBs still need cleanup.
 	InClusterLBCleanupFinalizer = "kubermatic.k8c.io/cleanup-in-cluster-lb"
+	// InClusterRetainedPVCleanupFinalizer indicates that the PVs still need cleanup, including dynamically
+	// provisioned PVs with reclaim policy "Retain". Those are switched to "Delete" so that their backing
+	// storage is removed as well. This implies the cleanup done for InClusterPVCleanupFinalizer.
+	InClusterRetainedPVCleanupFinalizer = "kubermatic.k8c.io/cleanup-in-cluster-retained-pv"
 	// CredentialsSecretsCleanupFinalizer indicates that secrets for credentials still need cleanup.
 	CredentialsSecretsCleanupFinalizer = "kubermatic.k8c.io/cleanup-credentials-secrets"
 	// ExternalClusterKubeOneNamespaceCleanupFinalizer indicates that kubeone cluster namespace still need cleanup.

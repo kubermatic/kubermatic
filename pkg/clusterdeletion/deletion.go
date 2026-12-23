@@ -70,7 +70,8 @@ func (d *Deletion) CleanupCluster(ctx context.Context, log *zap.SugaredLogger, c
 	// inside the cluster and we delete the nodes, we get stuck.
 	if kuberneteshelper.HasAnyFinalizer(cluster,
 		kubermaticv1.InClusterLBCleanupFinalizer,
-		kubermaticv1.InClusterPVCleanupFinalizer) {
+		kubermaticv1.InClusterPVCleanupFinalizer,
+		kubermaticv1.InClusterRetainedPVCleanupFinalizer) {
 		d.recorder.Eventf(cluster, nil, corev1.EventTypeNormal, "ClusterCleanup", "Reconciling", "LoadBalancers / PersistentVolumeClaims have been deleted, waiting for them to be destroyed.")
 		return nil
 	}
@@ -128,7 +129,9 @@ func (d *Deletion) CleanupCluster(ctx context.Context, log *zap.SugaredLogger, c
 
 func (d *Deletion) cleanupInClusterResources(ctx context.Context, log *zap.SugaredLogger, cluster *kubermaticv1.Cluster) error {
 	shouldDeleteLBs := kuberneteshelper.HasFinalizer(cluster, kubermaticv1.InClusterLBCleanupFinalizer)
-	shouldDeletePVs := kuberneteshelper.HasFinalizer(cluster, kubermaticv1.InClusterPVCleanupFinalizer)
+	shouldDeleteRetainedPVs := kuberneteshelper.HasFinalizer(cluster, kubermaticv1.InClusterRetainedPVCleanupFinalizer)
+	// The retained PV cleanup includes the regular PV cleanup.
+	shouldDeletePVs := shouldDeleteRetainedPVs || kuberneteshelper.HasFinalizer(cluster, kubermaticv1.InClusterPVCleanupFinalizer)
 
 	// If no relevant finalizer exists, directly return
 	if !shouldDeleteLBs && !shouldDeletePVs {
@@ -152,7 +155,7 @@ func (d *Deletion) cleanupInClusterResources(ctx context.Context, log *zap.Sugar
 		}
 
 		if shouldDeletePVs {
-			deletedSomeVolumes, err := d.cleanupVolumes(ctx, log, cluster)
+			deletedSomeVolumes, err := d.cleanupVolumes(ctx, log, cluster, shouldDeleteRetainedPVs)
 			if err != nil {
 				return fmt.Errorf("failed to cleanup PVs: %w", err)
 			}
@@ -181,5 +184,9 @@ func (d *Deletion) cleanupInClusterResources(ctx context.Context, log *zap.Sugar
 
 	d.recorder.Eventf(cluster, nil, corev1.EventTypeNormal, "ClusterCleanup", "Reconciling", "Cleanup of LoadBalancers / PersistentVolumeClaims has been completed.")
 
-	return kuberneteshelper.TryRemoveFinalizer(ctx, d.seedClient, cluster, kubermaticv1.InClusterLBCleanupFinalizer, kubermaticv1.InClusterPVCleanupFinalizer)
+	return kuberneteshelper.TryRemoveFinalizer(ctx, d.seedClient, cluster,
+		kubermaticv1.InClusterLBCleanupFinalizer,
+		kubermaticv1.InClusterPVCleanupFinalizer,
+		kubermaticv1.InClusterRetainedPVCleanupFinalizer,
+	)
 }
