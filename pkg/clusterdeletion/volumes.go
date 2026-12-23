@@ -38,7 +38,7 @@ const (
 	AnnDynamicallyProvisioned = "pv.kubernetes.io/provisioned-by"
 )
 
-func (d *Deletion) cleanupVolumes(ctx context.Context, log *zap.SugaredLogger, cluster *kubermaticv1.Cluster) (deletedSomeResource bool, err error) {
+func (d *Deletion) cleanupVolumes(ctx context.Context, log *zap.SugaredLogger, cluster *kubermaticv1.Cluster, deleteRetainedPVs bool) (deletedSomeResource bool, err error) {
 	userClusterClient, err := d.userClusterClientGetter()
 	if err != nil {
 		return false, err
@@ -57,6 +57,29 @@ func (d *Deletion) cleanupVolumes(ctx context.Context, log *zap.SugaredLogger, c
 	allPVList := &corev1.PersistentVolumeList{}
 	if err := userClusterClient.List(ctx, allPVList); err != nil {
 		return false, fmt.Errorf("failed to list PVs from user cluster: %w", err)
+	}
+
+	// Switch dynamically provisioned PVs with reclaim policy Retain to Delete, so that the provisioner
+	// removes their backing storage once they are released. This has to happen before the early
+	// return below, because already released PVs have no PVC anymore. The PVs are updated in place,
+	// so the filter below waits for them like for any other PV with reclaim policy Delete.
+	if deleteRetainedPVs {
+		for i := range allPVList.Items {
+			pv := &allPVList.Items[i]
+			if pv.Annotations[AnnDynamicallyProvisioned] == "" || pv.Spec.PersistentVolumeReclaimPolicy != corev1.PersistentVolumeReclaimRetain {
+				continue
+			}
+
+			log.Infow("Changing reclaim policy of PV to Delete...", "pv", pv.Name)
+
+			oldPV := pv.DeepCopy()
+			pv.Spec.PersistentVolumeReclaimPolicy = corev1.PersistentVolumeReclaimDelete
+			if err := userClusterClient.Patch(ctx, pv, ctrlruntimeclient.MergeFrom(oldPV)); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+				return false, fmt.Errorf("failed to change reclaim policy of PV %s: %w", pv.Name, err)
+			}
+
+			d.recorder.Eventf(cluster, nil, corev1.EventTypeNormal, "ClusterCleanup", "Reconciling", "Changed reclaim policy of PersistentVolume %s from Retain to Delete.", pv.Name)
+		}
 	}
 
 	pvList := &corev1.PersistentVolumeList{}
