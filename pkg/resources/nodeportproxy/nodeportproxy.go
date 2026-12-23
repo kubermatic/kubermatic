@@ -57,6 +57,12 @@ const (
 	PortHostMappingAnnotationKey = "nodeport-proxy.k8s.io/port-mapping"
 
 	loadBalancerSourceRangesAnnotationKey = "service.beta.kubernetes.io/load-balancer-source-ranges"
+
+	// appliedAnnotationsAnnotationKey is set on the front-loadbalancer service and contains the
+	// comma-separated keys of all annotations that were taken from the Seed or Cluster. It is
+	// used to remove annotations from the service once they are not configured anymore, without
+	// touching annotations set by others (e.g. cloud controllers).
+	appliedAnnotationsAnnotationKey = "kubermatic.k8c.io/applied-annotations"
 )
 
 // ExposeType defines the strategy used to expose the service.
@@ -401,6 +407,24 @@ func PodDisruptionBudgetReconciler() reconciling.NamedPodDisruptionBudgetReconci
 	}
 }
 
+// applyCustomAnnotations sets the given annotations on the service and removes those that were
+// applied by a previous reconciliation, but are not configured anymore.
+func applyCustomAnnotations(s *corev1.Service, annotations map[string]string) {
+	if applied := s.Annotations[appliedAnnotationsAnnotationKey]; applied != "" {
+		for _, key := range strings.Split(applied, ",") {
+			delete(s.Annotations, key)
+		}
+	}
+
+	maps.Copy(s.Annotations, annotations)
+
+	if len(annotations) > 0 {
+		s.Annotations[appliedAnnotationsAnnotationKey] = strings.Join(sets.List(sets.KeySet(annotations)), ",")
+	} else {
+		delete(s.Annotations, appliedAnnotationsAnnotationKey)
+	}
+}
+
 // FrontLoadBalancerServiceReconciler returns the creator for the LoadBalancer that fronts apiserver
 // and openVPN when using exposeStrategy=LoadBalancer.
 func FrontLoadBalancerServiceReconciler(data *resources.TemplateData) reconciling.NamedServiceReconcilerFactory {
@@ -426,20 +450,20 @@ func FrontLoadBalancerServiceReconciler(data *resources.TemplateData) reconcilin
 			// seed.Spec.NodeportProxy.Annotations is deprecated and should be removed in the future
 			// To avoid breaking changes we still copy these values over to the service annotations
 			if seed.Spec.NodeportProxy.Annotations != nil {
-				// Clone the map, as we must not write other annotations into the shared Seed object.
-				s.Annotations = maps.Clone(seed.Spec.NodeportProxy.Annotations)
+				s.Annotations = nil
 			}
 
 			if s.Annotations == nil {
 				s.Annotations = make(map[string]string)
 			}
 
-			// Copy custom annotations specified for the loadBalancer Service. They have a higher precedence then
-			// the common annotations specified in seed.Spec.NodeportProxy.Annotations, which is deprecated.
-			maps.Copy(s.Annotations, seed.Spec.NodeportProxy.Envoy.LoadBalancerService.Annotations)
-
-			// Annotations configured for this particular cluster take precedence over all Seed-level annotations.
-			maps.Copy(s.Annotations, data.Cluster().Spec.ComponentsOverride.NodePortProxyEnvoy.LoadBalancerService.Annotations)
+			// Custom annotations in ascending order of precedence: the deprecated Seed-level annotations,
+			// those for the Seed's loadBalancer Service and finally those for this particular cluster.
+			customAnnotations := map[string]string{}
+			maps.Copy(customAnnotations, seed.Spec.NodeportProxy.Annotations)
+			maps.Copy(customAnnotations, seed.Spec.NodeportProxy.Envoy.LoadBalancerService.Annotations)
+			maps.Copy(customAnnotations, data.Cluster().Spec.ComponentsOverride.NodePortProxyEnvoy.LoadBalancerService.Annotations)
+			applyCustomAnnotations(s, customAnnotations)
 
 			// set of Source IP ranges
 			sourceIPList := sets.Set[string]{}
