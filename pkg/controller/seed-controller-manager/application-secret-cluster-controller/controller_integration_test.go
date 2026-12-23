@@ -34,15 +34,14 @@ import (
 	"k8c.io/kubermatic/v2/pkg/test/diff"
 	"k8c.io/kubermatic/v2/pkg/test/e2e/utils"
 	"k8c.io/kubermatic/v2/pkg/test/generator"
+	"k8c.io/kubermatic/v2/pkg/test/testenv"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrlruntimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -349,36 +348,14 @@ func startTestEnvWithClusters(t *testing.T, ctx context.Context) ctrlruntimeclie
 	ctrlruntimelog.SetLogger(zapr.NewLogger(rawLog.WithOptions(zap.AddCallerSkip(1))))
 
 	// Bootstrapping test environment.
-	testEnv := &envtest.Environment{
-		CRDDirectoryPaths:     []string{"../../../crd/k8c.io"},
-		ErrorIfCRDPathMissing: true,
-	}
+	env := testenv.Start(t)
+	client := env.Client
 
-	cfg, err := testEnv.Start()
-	if err != nil {
-		t.Fatalf("failed to start envTest: %s", err)
-	}
-
-	t.Cleanup(func() {
-		if err := testEnv.Stop(); err != nil {
-			t.Fatalf("failed to stop testEnv: %s", err)
-		}
-	})
-
-	if err := kubermaticv1.AddToScheme(scheme.Scheme); err != nil {
-		t.Fatalf("failed to add kubermaticv1 scheme: %s", err)
-	}
-
-	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme: scheme.Scheme,
+	mgr, err := ctrl.NewManager(env.Config, ctrl.Options{
+		Scheme: env.Scheme,
 	})
 	if err != nil {
 		t.Fatalf("failed to create manager: %s", err)
-	}
-
-	client, err := ctrlruntimeclient.New(cfg, ctrlruntimeclient.Options{Scheme: scheme.Scheme})
-	if err != nil {
-		t.Fatalf("failed to create client: %s", err)
 	}
 
 	// Create kubermatic namespace.
