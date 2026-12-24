@@ -35,10 +35,11 @@ import (
 	kuberneteshelper "k8c.io/kubermatic/v2/pkg/kubernetes"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
 func (r *reconciler) handleKubeLBCleanup(ctx context.Context, cluster *kubermaticv1.Cluster) error {
-	if err := r.ensureKubeLBSeedClusterResourcesAreRemoved(ctx, cluster.Status.NamespaceName); err != nil {
+	if err := r.ensureSeedClusterResourcesAreRemoved(ctx, kubelbseedresources.ResourcesForDeletion(cluster.Status.NamespaceName)); err != nil {
 		return err
 	}
 
@@ -53,8 +54,8 @@ func (r *reconciler) handleKubeLBCleanup(ctx context.Context, cluster *kubermati
 	return kuberneteshelper.TryRemoveFinalizer(ctx, r, cluster, CleanupFinalizer)
 }
 
-func (r *reconciler) ensureKubeLBSeedClusterResourcesAreRemoved(ctx context.Context, namespace string) error {
-	for _, resource := range kubelbseedresources.ResourcesForDeletion(namespace) {
+func (r *reconciler) ensureSeedClusterResourcesAreRemoved(ctx context.Context, objects []ctrlruntimeclient.Object) error {
+	for _, resource := range objects {
 		err := r.Delete(ctx, resource)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("failed to ensure kubeLB resources are removed/not present on seed cluster: %w", err)

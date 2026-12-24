@@ -29,6 +29,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	kubelbresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources"
@@ -138,7 +139,7 @@ func DeploymentReconcilerWithoutInitWrapper(data kubeLBData) reconciling.NamedDe
 			kubernetes.EnsureAnnotations(&dep.Spec.Template, map[string]string{
 				"prometheus.io/scrape":                 "true",
 				"prometheus.io/path":                   "/metrics",
-				"prometheus.io/port":                   "8082",
+				"prometheus.io/port":                   strconv.Itoa(metricsPort),
 				resources.ClusterLastRestartAnnotation: data.Cluster().Annotations[resources.ClusterLastRestartAnnotation],
 			})
 
@@ -179,7 +180,7 @@ func DeploymentReconcilerWithoutInitWrapper(data kubeLBData) reconciling.NamedDe
 						ProbeHandler: corev1.ProbeHandler{
 							HTTPGet: &corev1.HTTPGetAction{
 								Path:   "/healthz",
-								Port:   intstr.FromInt(8085),
+								Port:   intstr.FromInt32(healthPort),
 								Scheme: corev1.URISchemeHTTP,
 							},
 						},
@@ -193,7 +194,7 @@ func DeploymentReconcilerWithoutInitWrapper(data kubeLBData) reconciling.NamedDe
 						ProbeHandler: corev1.ProbeHandler{
 							HTTPGet: &corev1.HTTPGetAction{
 								Path:   "/readyz",
-								Port:   intstr.FromInt(8085),
+								Port:   intstr.FromInt32(healthPort),
 								Scheme: corev1.URISchemeHTTP,
 							},
 						},
@@ -217,7 +218,7 @@ func DeploymentReconcilerWithoutInitWrapper(data kubeLBData) reconciling.NamedDe
 					},
 					Ports: []corev1.ContainerPort{
 						{
-							ContainerPort: 8082,
+							ContainerPort: metricsPort,
 							Name:          "ccm-metrics",
 							Protocol:      corev1.ProtocolTCP,
 						},
@@ -226,6 +227,21 @@ func DeploymentReconcilerWithoutInitWrapper(data kubeLBData) reconciling.NamedDe
 			}
 
 			dep.Spec.Template.Spec.ServiceAccountName = serviceAccountName
+
+			if _, enabled := kubelbresources.WebhookFailurePolicy(data.Cluster().Spec.KubeLB, data.DC().Spec.KubeLB); enabled {
+				dep.Spec.Template.Spec.Volumes = append(dep.Spec.Template.Spec.Volumes, getWebhookServingCertVolume())
+				container := &dep.Spec.Template.Spec.Containers[0]
+				container.VolumeMounts = append(container.VolumeMounts, corev1.VolumeMount{
+					Name:      kubelbresources.WebhookServingCertSecretName,
+					MountPath: webhookCertDir,
+					ReadOnly:  true,
+				})
+				container.Ports = append(container.Ports, corev1.ContainerPort{
+					ContainerPort: resources.KubeLBWebhookListenPort,
+					Name:          "webhook-server",
+					Protocol:      corev1.ProtocolTCP,
+				})
+			}
 
 			err = resources.SetResourceRequirements(dep.Spec.Template.Spec.Containers, controllerResourceRequirements, resources.GetOverrides(data.Cluster().Spec.ComponentsOverride), dep.Annotations)
 			if err != nil {
@@ -259,8 +275,8 @@ func getFlags(data kubeLBData, ccmImage string) ([]string, error) {
 	flags := []string{
 		"-kubeconfig", "/etc/kubernetes/kubeconfig/kubeconfig",
 		"-kubelb-kubeconfig", "/etc/kubernetes/kubelb-kubeconfig/kubeconfig",
-		"-health-probe-bind-address", "0.0.0.0:8085",
-		"-metrics-addr", "0.0.0.0:8082",
+		"-health-probe-bind-address", fmt.Sprintf("0.0.0.0:%d", healthPort),
+		"-metrics-addr", fmt.Sprintf("0.0.0.0:%d", metricsPort),
 		"-leader-election-namespace", metav1.NamespaceSystem,
 		"-cluster-name", fmt.Sprintf(kubelbresources.TenantNamespacePattern, data.Cluster().Name),
 		"-tenant-proxy-xds-writer-image", ccmImage,
@@ -286,15 +302,21 @@ func getFlags(data kubeLBData, ccmImage string) ([]string, error) {
 		flags = append(flags, "-use-loadbalancer-class")
 	}
 
-	// Cluster configuration has a higher precedence than datacenter configuration.
-	var extraArgs map[string]string
-	if clusterKubeLB != nil && clusterKubeLB.ExtraArgs != nil {
-		extraArgs = clusterKubeLB.ExtraArgs
-	} else if kubelb != nil {
-		extraArgs = kubelb.ExtraArgs
-	}
+	extraArgs := kubelbresources.ExtraArgs(clusterKubeLB, kubelb)
 	for _, key := range slices.Sorted(maps.Keys(extraArgs)) {
 		flags = append(flags, fmt.Sprintf("-%s=%s", key, extraArgs[key]))
+	}
+
+	// the CCM uses the last value of a flag, so extra args cannot make it disagree with the webhook registration.
+	if _, enabled := kubelbresources.WebhookFailurePolicy(clusterKubeLB, kubelb); enabled {
+		flags = append(flags,
+			"-enable-webhook=true",
+			fmt.Sprintf("-webhook-port=%d", resources.KubeLBWebhookListenPort),
+			"-webhook-cert-dir="+webhookCertDir,
+		)
+	} else if _, ok := kubelbresources.LookupExtraArg(extraArgs, "enable-webhook"); ok {
+		// a CCM older than v1.6 exits on this flag, so set it only when there is something to override.
+		flags = append(flags, "-enable-webhook=false")
 	}
 
 	return flags, nil

@@ -157,9 +157,11 @@ func OpenVPNServerAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNetw
 	}
 }
 
-func MachineControllerWebhookAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNetworkPolicyReconcilerFactory {
+// webhookAllowReconciler allows egress from the apiserver to the pods of a webhook in the cluster namespace.
+// Without ports, all ports of the pods are allowed.
+func webhookAllowReconciler(policyName string, podLabels map[string]string, ports ...networkingv1.NetworkPolicyPort) reconciling.NamedNetworkPolicyReconcilerFactory {
 	return func() (string, reconciling.NetworkPolicyReconciler) {
-		return resources.NetworkPolicyMachineControllerWebhookAllow, func(np *networkingv1.NetworkPolicy) (*networkingv1.NetworkPolicy, error) {
+		return policyName, func(np *networkingv1.NetworkPolicy) (*networkingv1.NetworkPolicy, error) {
 			np.Spec = networkingv1.NetworkPolicySpec{
 				PolicyTypes: []networkingv1.PolicyType{
 					networkingv1.PolicyTypeEgress,
@@ -174,12 +176,11 @@ func MachineControllerWebhookAllowReconciler(c *kubermaticv1.Cluster) reconcilin
 						To: []networkingv1.NetworkPolicyPeer{
 							{
 								PodSelector: &metav1.LabelSelector{
-									MatchLabels: map[string]string{
-										resources.AppLabelKey: "machine-controller-webhook",
-									},
+									MatchLabels: podLabels,
 								},
 							},
 						},
+						Ports: ports,
 					},
 				},
 			}
@@ -187,70 +188,24 @@ func MachineControllerWebhookAllowReconciler(c *kubermaticv1.Cluster) reconcilin
 			return np, nil
 		}
 	}
+}
+
+func MachineControllerWebhookAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNetworkPolicyReconcilerFactory {
+	return webhookAllowReconciler(resources.NetworkPolicyMachineControllerWebhookAllow, map[string]string{
+		resources.AppLabelKey: "machine-controller-webhook",
+	})
 }
 
 func UserClusterWebhookAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNetworkPolicyReconcilerFactory {
-	return func() (string, reconciling.NetworkPolicyReconciler) {
-		return resources.NetworkPolicyUserClusterWebhookAllow, func(np *networkingv1.NetworkPolicy) (*networkingv1.NetworkPolicy, error) {
-			np.Spec = networkingv1.NetworkPolicySpec{
-				PolicyTypes: []networkingv1.PolicyType{
-					networkingv1.PolicyTypeEgress,
-				},
-				PodSelector: metav1.LabelSelector{
-					MatchLabels: map[string]string{
-						resources.AppLabelKey: name,
-					},
-				},
-				Egress: []networkingv1.NetworkPolicyEgressRule{
-					{
-						To: []networkingv1.NetworkPolicyPeer{
-							{
-								PodSelector: &metav1.LabelSelector{
-									MatchLabels: map[string]string{
-										resources.AppLabelKey: resources.UserClusterWebhookDeploymentName,
-									},
-								},
-							},
-						},
-					},
-				},
-			}
-
-			return np, nil
-		}
-	}
+	return webhookAllowReconciler(resources.NetworkPolicyUserClusterWebhookAllow, map[string]string{
+		resources.AppLabelKey: resources.UserClusterWebhookDeploymentName,
+	})
 }
 
 func OSMWebhookAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNetworkPolicyReconcilerFactory {
-	return func() (string, reconciling.NetworkPolicyReconciler) {
-		return resources.NetworkPolicyOperatingSystemManagerWebhookAllow, func(np *networkingv1.NetworkPolicy) (*networkingv1.NetworkPolicy, error) {
-			np.Spec = networkingv1.NetworkPolicySpec{
-				PolicyTypes: []networkingv1.PolicyType{
-					networkingv1.PolicyTypeEgress,
-				},
-				PodSelector: metav1.LabelSelector{
-					MatchLabels: map[string]string{
-						resources.AppLabelKey: name,
-					},
-				},
-				Egress: []networkingv1.NetworkPolicyEgressRule{
-					{
-						To: []networkingv1.NetworkPolicyPeer{
-							{
-								PodSelector: &metav1.LabelSelector{
-									MatchLabels: map[string]string{
-										resources.AppLabelKey: resources.OperatingSystemManagerWebhookDeploymentName,
-									},
-								},
-							},
-						},
-					},
-				},
-			}
-
-			return np, nil
-		}
-	}
+	return webhookAllowReconciler(resources.NetworkPolicyOperatingSystemManagerWebhookAllow, map[string]string{
+		resources.AppLabelKey: resources.OperatingSystemManagerWebhookDeploymentName,
+	})
 }
 
 func MetricsServerAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNetworkPolicyReconcilerFactory {
@@ -426,30 +381,19 @@ func ipListToPeers(ips []net.IP) []networkingv1.NetworkPolicyPeer {
 }
 
 func KyvernoWebhookAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNetworkPolicyReconcilerFactory {
-	return func() (string, reconciling.NetworkPolicyReconciler) {
-		return resources.NetworkPolicyKyvernoWebhookAllow, func(np *networkingv1.NetworkPolicy) (*networkingv1.NetworkPolicy, error) {
-			np.Spec = networkingv1.NetworkPolicySpec{
-				PolicyTypes: []networkingv1.PolicyType{
-					networkingv1.PolicyTypeEgress,
-				},
-				PodSelector: metav1.LabelSelector{
-					MatchLabels: map[string]string{
-						resources.AppLabelKey: name,
-					},
-				},
-				Egress: []networkingv1.NetworkPolicyEgressRule{{
-					To: []networkingv1.NetworkPolicyPeer{{
-						PodSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								"app.kubernetes.io/component": "admission-controller",
-							},
-						},
-					}},
-				}},
-			}
-			return np, nil
-		}
-	}
+	return webhookAllowReconciler(resources.NetworkPolicyKyvernoWebhookAllow, map[string]string{
+		"app.kubernetes.io/component": "admission-controller",
+	})
+}
+
+// KubeLBWebhookAllowReconciler allows the apiserver to reach only the webhook port of the KubeLB CCM.
+func KubeLBWebhookAllowReconciler() reconciling.NamedNetworkPolicyReconcilerFactory {
+	return webhookAllowReconciler(resources.NetworkPolicyKubeLBWebhookAllow, map[string]string{
+		resources.AppLabelKey: resources.KubeLBDeploymentName,
+	}, networkingv1.NetworkPolicyPort{
+		Protocol: ptr.To(corev1.ProtocolTCP),
+		Port:     ptr.To(intstr.FromInt32(resources.KubeLBWebhookListenPort)),
+	})
 }
 
 // AuthorizationWebhookAllowReconciler returns a func to create/update the apiserver authorization-webhook-allow egress policy.

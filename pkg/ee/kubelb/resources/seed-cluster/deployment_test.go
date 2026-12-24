@@ -31,6 +31,7 @@ import (
 	"testing"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
+	kubelbresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources"
 	"k8c.io/kubermatic/v2/pkg/resources"
 	"k8c.io/reconciler/pkg/reconciling"
 
@@ -164,6 +165,64 @@ func TestKubeLBDeploymentExtraArgs(t *testing.T) {
 			}
 			if !reflect.DeepEqual(deployment, updated) {
 				t.Error("extra args must have stable ordering between reconciliations")
+			}
+		})
+	}
+}
+
+func TestKubeLBDeploymentWebhook(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		off       bool
+		extraArgs map[string]string
+		want      map[string]string
+	}{
+		{name: "on by default", want: map[string]string{"enable-webhook": "true", "webhook-port": "9443", "webhook-cert-dir": webhookCertDir}},
+		{
+			name:      "extra args cannot change the webhook",
+			extraArgs: map[string]string{"enable-webhook": "false", "-enable-webhook": "false", "webhook-port": "1", "-webhook-cert-dir": "/tmp"},
+			want:      map[string]string{"enable-webhook": "true", "webhook-port": "9443", "webhook-cert-dir": webhookCertDir},
+		},
+		// a CCM older than v1.6 exits on an unknown flag.
+		{name: "off adds no webhook flag", off: true, extraArgs: map[string]string{"foo": "bar"}, want: map[string]string{}},
+		{name: "extra args cannot turn it on", off: true, extraArgs: map[string]string{"enable-webhook": "true"}, want: map[string]string{"enable-webhook": "false"}},
+		{name: "extra args with dash cannot turn it on", off: true, extraArgs: map[string]string{"-enable-webhook": "true"}, want: map[string]string{"enable-webhook": "false"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			cluster := &kubermaticv1.Cluster{Spec: kubermaticv1.ClusterSpec{KubeLB: &kubermaticv1.KubeLB{ExtraArgs: test.extraArgs}}}
+			dc := &kubermaticv1.Datacenter{Spec: kubermaticv1.DatacenterSpec{KubeLB: &kubermaticv1.KubeLBDatacenterSettings{DisableWebhook: test.off}}}
+			data := resources.NewTemplateDataBuilder().WithCluster(cluster).WithDatacenter(dc).Build()
+			_, reconcile := DeploymentReconcilerWithoutInitWrapper(data)()
+			deployment, err := reconcile(&appsv1.Deployment{})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			container := deployment.Spec.Template.Spec.Containers[0]
+			flags := kubeLBFlagValues(container.Args)
+			for _, name := range []string{"enable-webhook", "webhook-port", "webhook-cert-dir"} {
+				if flags[name] != test.want[name] {
+					t.Errorf("flag %s = %q, want %q", name, flags[name], test.want[name])
+				}
+			}
+
+			volume, mount := false, false
+			for _, v := range deployment.Spec.Template.Spec.Volumes {
+				volume = volume || (v.Secret != nil && v.Secret.SecretName == kubelbresources.WebhookServingCertSecretName)
+			}
+			for _, m := range container.VolumeMounts {
+				mount = mount || (m.Name == kubelbresources.WebhookServingCertSecretName && m.MountPath == webhookCertDir)
+			}
+			if volume == test.off || mount == test.off {
+				t.Errorf("certificate volume = %v, mount = %v, webhook off = %v", volume, mount, test.off)
+			}
+
+			updated, err := reconcile(deployment.DeepCopy())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(deployment, updated) {
+				t.Error("reconciliation changed an up-to-date deployment")
 			}
 		})
 	}

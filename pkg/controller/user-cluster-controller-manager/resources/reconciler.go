@@ -156,6 +156,12 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 	data.clusterVersion = clusterVersion
 	data.kubernetesDashboardEnabled = cluster.Spec.IsKubernetesDashboardEnabled()
 
+	// Runs before everything else, so that an unrelated error cannot keep a webhook with the failure policy
+	// Fail in the user cluster after the CCM stopped serving it.
+	if err := r.reconcileKubeLBWebhook(ctx, caCert.Cert); err != nil {
+		return err
+	}
+
 	// Must be first because of openshift
 	if err := r.ensureAPIServices(ctx, data); err != nil {
 		return err

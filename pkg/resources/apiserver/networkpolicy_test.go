@@ -24,10 +24,12 @@ import (
 
 	stackscommon "k8c.io/kubermatic/v2/pkg/install/stack/common"
 	"k8c.io/kubermatic/v2/pkg/resources"
+	"k8c.io/reconciler/pkg/reconciling"
 
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/intstr"
 )
 
 func TestOIDCIssuerAllowReconciler(t *testing.T) {
@@ -102,4 +104,41 @@ func TestOIDCIssuerAllowReconciler(t *testing.T) {
 			},
 		},
 	}, networkPolicy.Spec)
+}
+
+func TestWebhookAllowReconcilers(t *testing.T) {
+	webhookPort := intstr.FromInt32(9443)
+	tcp := corev1.ProtocolTCP
+
+	for _, test := range []struct {
+		name      string
+		factory   reconciling.NamedNetworkPolicyReconcilerFactory
+		podLabels map[string]string
+		ports     []networkingv1.NetworkPolicyPort
+	}{
+		{name: "machine-controller-webhook-allow", factory: MachineControllerWebhookAllowReconciler(nil), podLabels: map[string]string{"app": "machine-controller-webhook"}},
+		{name: "usercluster-webhook-allow", factory: UserClusterWebhookAllowReconciler(nil), podLabels: map[string]string{"app": "usercluster-webhook"}},
+		{name: "operating-system-manager-webhook-allow", factory: OSMWebhookAllowReconciler(nil), podLabels: map[string]string{"app": "operating-system-manager-webhook"}},
+		{name: "kyverno-webhook-allow", factory: KyvernoWebhookAllowReconciler(nil), podLabels: map[string]string{"app.kubernetes.io/component": "admission-controller"}},
+		{
+			name: "kubelb-webhook-allow", factory: KubeLBWebhookAllowReconciler(), podLabels: map[string]string{"app": "kubelb-ccm"},
+			ports: []networkingv1.NetworkPolicyPort{{Protocol: &tcp, Port: &webhookPort}},
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			name, reconcile := test.factory()
+			require.Equal(t, test.name, name)
+
+			policy, err := reconcile(&networkingv1.NetworkPolicy{})
+			require.NoError(t, err)
+			require.Equal(t, networkingv1.NetworkPolicySpec{
+				PolicyTypes: []networkingv1.PolicyType{networkingv1.PolicyTypeEgress},
+				PodSelector: metav1.LabelSelector{MatchLabels: map[string]string{"app": "apiserver"}},
+				Egress: []networkingv1.NetworkPolicyEgressRule{{
+					To:    []networkingv1.NetworkPolicyPeer{{PodSelector: &metav1.LabelSelector{MatchLabels: test.podLabels}}},
+					Ports: test.ports,
+				}},
+			}, policy.Spec)
+		})
+	}
 }
