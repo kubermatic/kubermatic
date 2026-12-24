@@ -92,28 +92,6 @@ func KubePublicRoleReconciler() reconciling.NamedRoleReconcilerFactory {
 	}
 }
 
-// DefaultRoleReconciler returns the func to create/update the Role for the OSM
-// to retrieve kube-apiserver address from the Kubernetes EndpointSlices.
-func DefaultRoleReconciler() reconciling.NamedRoleReconcilerFactory {
-	return func() (string, reconciling.RoleReconciler) {
-		return resources.OperatingSystemManagerRoleName, func(r *rbacv1.Role) (*rbacv1.Role, error) {
-			r.Labels = resources.BaseAppLabels(resources.OperatingSystemManagerDeploymentName, nil)
-
-			r.Rules = []rbacv1.PolicyRule{
-				{
-					APIGroups: []string{"discovery.k8s.io"},
-					Resources: []string{"endpointslices"},
-					Verbs: []string{
-						"get",
-						"list",
-					},
-				},
-			}
-			return r, nil
-		}
-	}
-}
-
 func CloudInitSettingsRoleReconciler() reconciling.NamedRoleReconcilerFactory {
 	return func() (string, reconciling.RoleReconciler) {
 		return resources.OperatingSystemManagerRoleName,

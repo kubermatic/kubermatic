@@ -24,12 +24,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// DefaultRoleBindingReconciler returns the func to create/update the RoleBinding for the machine-controller.
-func DefaultRoleBindingReconciler() reconciling.NamedRoleBindingReconcilerFactory {
-	// RoleBindingDataProvider actually not needed, no ownerrefs set in user-cluster
-	return RoleBindingReconciler()
-}
-
 // KubeSystemRoleBinding returns the RoleBinding for the machine-controller in kube-system ns.
 func KubeSystemRoleBindingReconciler() reconciling.NamedRoleBindingReconcilerFactory {
 	return RoleBindingReconciler()

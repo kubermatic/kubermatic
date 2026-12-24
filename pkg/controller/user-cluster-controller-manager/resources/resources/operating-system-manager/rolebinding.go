@@ -74,29 +74,6 @@ func KubePublicRoleBindingReconciler() reconciling.NamedRoleBindingReconcilerFac
 	}
 }
 
-// DefaultRoleBindingReconciler returns the RoleBinding for the OSM in kube-system ns.
-func DefaultRoleBindingReconciler() reconciling.NamedRoleBindingReconcilerFactory {
-	return func() (string, reconciling.RoleBindingReconciler) {
-		return resources.OperatingSystemManagerRoleBindingName, func(rb *rbacv1.RoleBinding) (*rbacv1.RoleBinding, error) {
-			rb.Namespace = metav1.NamespaceDefault
-
-			rb.RoleRef = rbacv1.RoleRef{
-				Name:     resources.OperatingSystemManagerRoleName,
-				Kind:     "Role",
-				APIGroup: rbacv1.GroupName,
-			}
-			rb.Subjects = []rbacv1.Subject{
-				{
-					Kind:     rbacv1.UserKind,
-					Name:     resources.OperatingSystemManagerCertUsername,
-					APIGroup: rbacv1.GroupName,
-				},
-			}
-			return rb, nil
-		}
-	}
-}
-
 func CloudInitSettingsRoleBindingReconciler() reconciling.NamedRoleBindingReconcilerFactory {
 	return func() (string, reconciling.RoleBindingReconciler) {
 		return resources.OperatingSystemManagerRoleBindingName, func(rb *rbacv1.RoleBinding) (*rbacv1.RoleBinding, error) {

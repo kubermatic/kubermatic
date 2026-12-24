@@ -66,6 +66,8 @@ import (
 	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 	"k8c.io/reconciler/pkg/reconciling"
 
+	"go.uber.org/zap"
+
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -314,6 +316,10 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 		return err
 	}
 
+	// KKP v2.31 and earlier created RBAC for the machine-controller and the
+	// operating-system-manager in the default namespace.
+	r.cleanupDefaultNamespaceRBAC(ctx)
+
 	return nil
 }
 
@@ -431,16 +437,6 @@ func (r *reconciler) reconcileRoles(ctx context.Context, data reconcileData) err
 		return fmt.Errorf("failed to reconcile Roles in the namespace %s: %w", metav1.NamespacePublic, err)
 	}
 
-	// default
-	creators = []reconciling.NamedRoleReconcilerFactory{
-		machinecontroller.EndpointSliceReaderRoleReconciler(),
-		operatingsystemmanager.DefaultRoleReconciler(),
-	}
-
-	if err := reconciling.ReconcileRoles(ctx, creators, metav1.NamespaceDefault, r); err != nil {
-		return fmt.Errorf("failed to reconcile Roles in the namespace %s: %w", metav1.NamespaceDefault, err)
-	}
-
 	// Kubernetes Dashboard and related resources
 	if data.kubernetesDashboardEnabled {
 		creators = []reconciling.NamedRoleReconcilerFactory{
@@ -501,16 +497,6 @@ func (r *reconciler) reconcileRoleBindings(ctx context.Context, data reconcileDa
 
 	if err := reconciling.ReconcileRoleBindings(ctx, creators, metav1.NamespacePublic, r); err != nil {
 		return fmt.Errorf("failed to reconcile RoleBindings in kube-public Namespace: %w", err)
-	}
-
-	// Default
-	creators = []reconciling.NamedRoleBindingReconcilerFactory{
-		machinecontroller.DefaultRoleBindingReconciler(),
-		operatingsystemmanager.DefaultRoleBindingReconciler(),
-	}
-
-	if err := reconciling.ReconcileRoleBindings(ctx, creators, metav1.NamespaceDefault, r); err != nil {
-		return fmt.Errorf("failed to reconcile RoleBindings in default Namespace: %w", err)
 	}
 
 	// Kubernetes Dashboard and related resources
@@ -1514,6 +1500,26 @@ func (r *reconciler) ensureKubernetesDashboardResourcesAreRemoved(ctx context.Co
 		}
 	}
 	return nil
+}
+
+// cleanupDefaultNamespaceRBAC removes the RBAC that older KKP versions created in the
+// default namespace. The leftovers are harmless, so failures (e.g. an admission policy
+// that denies changes in this namespace) are only logged and never block reconciling.
+func (r *reconciler) cleanupDefaultNamespaceRBAC(ctx context.Context) {
+	objectMeta := func(name string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceDefault}
+	}
+
+	for _, resource := range []ctrlruntimeclient.Object{
+		&rbacv1.RoleBinding{ObjectMeta: objectMeta(resources.MachineControllerRoleBindingName)},
+		&rbacv1.Role{ObjectMeta: objectMeta(resources.MachineControllerRoleName)},
+		&rbacv1.RoleBinding{ObjectMeta: objectMeta(resources.OperatingSystemManagerRoleBindingName)},
+		&rbacv1.Role{ObjectMeta: objectMeta(resources.OperatingSystemManagerRoleName)},
+	} {
+		if err := r.Delete(ctx, resource); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+			r.log.Warnw("Failed to remove legacy RBAC from the default namespace", "type", fmt.Sprintf("%T", resource), "name", resource.GetName(), zap.Error(err))
+		}
+	}
 }
 
 func (r *reconciler) ensureExternalAdminUserIsRemoved(ctx context.Context) error {

@@ -31,6 +31,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -142,7 +143,11 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, role
 	return r.reconcileRoles(ctx, log, role, namespaces)
 }
 
+// reconcileRoles handles every namespace even if some of them fail, so that a namespace
+// that rejects changes (e.g. because of an admission policy) does not affect the others.
 func (r *reconciler) reconcileRoles(ctx context.Context, log *zap.SugaredLogger, oldRole *rbacv1.Role, namespaces []string) error {
+	var errs []error
+
 	if oldRole.DeletionTimestamp != nil {
 		if kuberneteshelper.HasFinalizer(oldRole, cleanupFinalizer) {
 			for _, namespace := range namespaces {
@@ -151,13 +156,15 @@ func (r *reconciler) reconcileRoles(ctx context.Context, log *zap.SugaredLogger,
 						Name:      oldRole.Name,
 						Namespace: namespace,
 					},
-				}); err != nil {
-					if apierrors.IsNotFound(err) {
-						continue
-					}
-					return fmt.Errorf("failed to delete Role in namespace %q: %w", namespace, err)
+				}); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+					errs = append(errs, fmt.Errorf("failed to delete Role in namespace %q: %w", namespace, err))
 				}
 			}
+		}
+
+		// Keep the finalizer until the Role is gone from all namespaces.
+		if len(errs) > 0 {
+			return kerrors.NewAggregate(errs)
 		}
 
 		return kuberneteshelper.TryRemoveFinalizer(ctx, r.client, oldRole, cleanupFinalizer)
@@ -180,9 +187,9 @@ func (r *reconciler) reconcileRoles(ctx context.Context, log *zap.SugaredLogger,
 		}
 
 		if err := reconciling.ReconcileRoles(ctx, creatorGetters, namespace, r.client); err != nil {
-			return fmt.Errorf("failed to reconcile Role in namespace %q: %w", namespace, err)
+			errs = append(errs, fmt.Errorf("failed to reconcile Role in namespace %q: %w", namespace, err))
 		}
 	}
 
-	return nil
+	return kerrors.NewAggregate(errs)
 }

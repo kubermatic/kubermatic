@@ -18,6 +18,7 @@ package roleclonercontroller
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"sort"
 	"testing"
@@ -28,10 +29,12 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -355,6 +358,87 @@ func TestReconcile(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestReconcileContinuesAfterFailingNamespace ensures that a namespace that rejects
+// changes (e.g. because of an admission policy) does not affect other namespaces.
+func TestReconcileContinuesAfterFailingNamespace(t *testing.T) {
+	const roleName = "view"
+
+	labels := map[string]string{userclustercontrollermanager.UserClusterComponentKey: userclustercontrollermanager.UserClusterRoleComponentValue}
+	denied := errors.New("denied by policy")
+
+	// The namespaces are listed alphabetically, so "default" fails before "test" is processed.
+	newObjects := func() []ctrlruntimeclient.Object {
+		return []ctrlruntimeclient.Object{
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: metav1.NamespaceDefault}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: metav1.NamespaceSystem}},
+			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "test"}},
+		}
+	}
+	newReconciler := func(client ctrlruntimeclient.Client) *reconciler {
+		return &reconciler{
+			log:             kubermaticlog.NewDefault().Sugar(),
+			client:          client,
+			recorder:        events.NewFakeRecorder(10),
+			clusterIsPaused: func(context.Context) (bool, error) { return false, nil },
+		}
+	}
+	request := reconcile.Request{NamespacedName: types.NamespacedName{Name: roleName, Namespace: metav1.NamespaceSystem}}
+
+	t.Run("clone", func(t *testing.T) {
+		ctx := context.Background()
+		client := fake.NewClientBuilder().
+			WithObjects(append(newObjects(), &rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: roleName, Namespace: metav1.NamespaceSystem, Labels: labels}})...).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Create: func(ctx context.Context, client ctrlruntimeclient.WithWatch, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.CreateOption) error {
+					if obj.GetNamespace() == metav1.NamespaceDefault {
+						return denied
+					}
+					return client.Create(ctx, obj, opts...)
+				},
+			}).Build()
+
+		if _, err := newReconciler(client).Reconcile(ctx, request); !errors.Is(err, denied) {
+			t.Errorf("expected the denied namespace to be reported, got error: %v", err)
+		}
+		if err := client.Get(ctx, types.NamespacedName{Name: roleName, Namespace: "test"}, &rbacv1.Role{}); err != nil {
+			t.Errorf("expected Role to be cloned into the remaining namespace, got error: %v", err)
+		}
+	})
+
+	t.Run("delete", func(t *testing.T) {
+		ctx := context.Background()
+		client := fake.NewClientBuilder().
+			WithObjects(append(newObjects(),
+				&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: roleName, Namespace: metav1.NamespaceSystem, Labels: labels, Finalizers: []string{cleanupFinalizer}, DeletionTimestamp: nowPtr()}},
+				&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: roleName, Namespace: metav1.NamespaceDefault, Labels: labels}},
+				&rbacv1.Role{ObjectMeta: metav1.ObjectMeta{Name: roleName, Namespace: "test", Labels: labels}},
+			)...).
+			WithInterceptorFuncs(interceptor.Funcs{
+				Delete: func(ctx context.Context, client ctrlruntimeclient.WithWatch, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.DeleteOption) error {
+					if obj.GetNamespace() == metav1.NamespaceDefault {
+						return denied
+					}
+					return client.Delete(ctx, obj, opts...)
+				},
+			}).Build()
+
+		if _, err := newReconciler(client).Reconcile(ctx, request); !errors.Is(err, denied) {
+			t.Errorf("expected the denied namespace to be reported, got error: %v", err)
+		}
+		if err := client.Get(ctx, types.NamespacedName{Name: roleName, Namespace: "test"}, &rbacv1.Role{}); !apierrors.IsNotFound(err) {
+			t.Errorf("expected Role to be deleted from the remaining namespace, got error: %v", err)
+		}
+		// The finalizer must stay until all copies are gone.
+		role := &rbacv1.Role{}
+		if err := client.Get(ctx, request.NamespacedName, role); err != nil {
+			t.Fatalf("expected source Role to be kept, got error: %v", err)
+		}
+		if len(role.Finalizers) != 1 {
+			t.Errorf("expected cleanup finalizer to be kept, got %v", role.Finalizers)
+		}
+	})
 }
 
 func sortRoles(roles []rbacv1.Role) {
