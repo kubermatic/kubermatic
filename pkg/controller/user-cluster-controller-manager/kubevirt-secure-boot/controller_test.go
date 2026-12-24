@@ -288,6 +288,25 @@ func TestComplianceAllSecureBoot(t *testing.T) {
 		kubermaticv1.ReasonAllMachineDeploymentsSecureBoot)
 }
 
+// TestComplianceFlatcarWithSecureBoot covers a Flatcar MachineDeployment that Enforce defaulted to
+// Secure Boot: its nodes never boot, so it must not count as compliant.
+func TestComplianceFlatcarWithSecureBoot(t *testing.T) {
+	env := newTestEnv(t, newCluster("", true), kubermaticv1.KubeVirtSecureBootEnforcementEnforce,
+		newMD("sb", providerconfig.OperatingSystemUbuntu, kubevirttypes.BootModeUEFISecureBoot),
+		newMD("fc", providerconfig.OperatingSystemFlatcar, kubevirttypes.BootModeUEFISecureBoot),
+	)
+	env.reconcile(t)
+
+	expectCondition(t, env.cluster(t), kubermaticv1.ClusterConditionSecureBootCompliant, corev1.ConditionFalse,
+		kubermaticv1.ReasonMachineDeploymentsWithoutSecureBoot,
+		"1 of 2", "kube-system/fc ("+secureboot.FlatcarUnsupportedMessage+")")
+
+	got := env.events()
+	if len(got) != 1 || !strings.Contains(got[0], "new machines will not join the cluster") {
+		t.Errorf("want one warning event for the Flatcar MachineDeployment, got %v", got)
+	}
+}
+
 func TestComplianceMessageCap(t *testing.T) {
 	var objects []ctrlruntimeclient.Object
 	for i := range 15 {

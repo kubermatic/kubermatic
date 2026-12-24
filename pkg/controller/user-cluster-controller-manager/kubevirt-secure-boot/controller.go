@@ -269,7 +269,7 @@ func complianceCondition(all []machineDeployment) (*condition, []warningEvent) {
 	)
 
 	for _, m := range all {
-		if m.readErr == nil && m.spec.SecureBoot() {
+		if m.readErr == nil && m.spec.SecureBoot() && !m.spec.Flatcar() {
 			continue
 		}
 
@@ -279,6 +279,10 @@ func complianceCondition(all []machineDeployment) (*condition, []warningEvent) {
 		case m.readErr != nil:
 			name += " (provider spec cannot be read)"
 			message = fmt.Sprintf("the provider spec cannot be read: %v", m.readErr)
+		case m.spec.Flatcar() && m.spec.SecureBoot():
+			// the spec asks for Secure Boot, but the nodes never boot
+			name += " (" + secureboot.FlatcarUnsupportedMessage + ")"
+			message = secureboot.FlatcarUnsupportedMessage + ": new machines will not join the cluster"
 		case m.spec.Flatcar():
 			name += " (" + secureboot.FlatcarUnsupportedMessage + ")"
 			message += "; " + secureboot.FlatcarUnsupportedMessage
@@ -298,7 +302,7 @@ func complianceCondition(all []machineDeployment) (*condition, []warningEvent) {
 	return &condition{
 		status:  corev1.ConditionFalse,
 		reason:  kubermaticv1.ReasonMachineDeploymentsWithoutSecureBoot,
-		message: fmt.Sprintf("%d of %d KubeVirt MachineDeployments do not use Secure Boot: %s", len(names), len(all), joinNames(names)),
+		message: fmt.Sprintf("%d of %d KubeVirt MachineDeployments do not run with Secure Boot: %s", len(names), len(all), joinNames(names)),
 	}, warnings
 }
 
