@@ -419,7 +419,8 @@ func TestRolloutDoesNotWaitForOtherMachineDeployments(t *testing.T) {
 
 	// a rollout KKP did not start does not hold the condition
 	setComplete(t, env, "a")
-	updateStatus(t, env, "short", func(md *clusterv1alpha1.MachineDeployment) { md.Status.ObservedGeneration = md.Generation })
+	setComplete(t, env, "short")
+	updateStatus(t, env, "short", func(md *clusterv1alpha1.MachineDeployment) { md.Status.AvailableReplicas = 2 })
 	env.reconcile(t)
 	expectCondition(t, env.cluster(t), kubermaticv1.ClusterConditionSecureBootRolloutCompleted, corev1.ConditionTrue,
 		kubermaticv1.ReasonSecureBootRolloutCompleted, "updated: kube-system/a, kube-system/short")
@@ -452,6 +453,25 @@ func TestRolloutHealthGate(t *testing.T) {
 				kubermaticv1.ReasonSecureBootRolloutWaitingForHealthyCluster)
 		})
 	}
+}
+
+// TestRolloutNotCompletedWithoutAvailableMachines covers a MachineDeployment with maxUnavailable
+// above 0: its old machine is already gone, but the new one never joins the cluster.
+func TestRolloutNotCompletedWithoutAvailableMachines(t *testing.T) {
+	broken := newMD("a", providerconfig.OperatingSystemUbuntu, kubevirttypes.BootModeUEFISecureBoot, switchedByKKP, func(md *clusterv1alpha1.MachineDeployment) {
+		md.Status.AvailableReplicas = 0
+	})
+	env := newTestEnv(t, newCluster(kubermaticv1.KubeVirtMachineDeploymentSecureBootEnabled, true), "",
+		broken, newMachineSet(broken, testNow.Add(-2*time.Hour)))
+	env.reconcile(t)
+
+	expectCondition(t, env.cluster(t), kubermaticv1.ClusterConditionSecureBootRolloutCompleted, corev1.ConditionFalse,
+		kubermaticv1.ReasonSecureBootRolloutInProgress, "waiting for the rollout of: kube-system/a (not all machines are available);")
+
+	updateStatus(t, env, "a", func(md *clusterv1alpha1.MachineDeployment) { md.Status.AvailableReplicas = 2 })
+	env.reconcile(t)
+	expectCondition(t, env.cluster(t), kubermaticv1.ClusterConditionSecureBootRolloutCompleted, corev1.ConditionTrue,
+		kubermaticv1.ReasonSecureBootRolloutCompleted, "updated: kube-system/a")
 }
 
 func TestRolloutStall(t *testing.T) {

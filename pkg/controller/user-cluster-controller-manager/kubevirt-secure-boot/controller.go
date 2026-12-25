@@ -393,6 +393,10 @@ func (r *reconciler) rollout(ctx context.Context, cluster *kubermaticv1.Cluster,
 	for _, m := range switched {
 		state := stateOf(m, machineSets.Items, machines.Items)
 		if !state.rollingOut {
+			// with maxUnavailable above 0 the old machines can be gone before the new ones work
+			if state.unavailable {
+				rolling = append(rolling, m.key()+" (not all machines are available)")
+			}
 			continue
 		}
 		if !state.replacing {
@@ -417,7 +421,7 @@ func (r *reconciler) rollout(ctx context.Context, cluster *kubermaticv1.Cluster,
 		return &condition{
 			status:  corev1.ConditionFalse,
 			reason:  kubermaticv1.ReasonSecureBootRolloutStalled,
-			message: fmt.Sprintf("no rollout progress for %s on: %s; %s", stallTimeout, joinNames(stalled), summary),
+			message: fmt.Sprintf("no rollout progress for %s on: %s; waiting for the rollout of: %s; %s", stallTimeout, joinNames(stalled), joinNames(rolling), summary),
 		}, warnings, result, nil
 	case len(rolling) > 0:
 		return &condition{
@@ -447,6 +451,9 @@ type machineDeploymentState struct {
 	// or of the newest Machine in it. machine-controller creates the next new Machine only after
 	// the previous step finished, so a slow rollout that keeps replacing nodes is not stalled.
 	lastProgress time.Time
+	// unavailable means fewer machines are available than requested. This is never reported as
+	// stalled, because it also happens long after the rollout, for example when a node fails.
+	unavailable bool
 }
 
 func stateOf(m machineDeployment, machineSets []clusterv1alpha1.MachineSet, machines []clusterv1alpha1.Machine) machineDeploymentState {
@@ -483,6 +490,7 @@ func stateOf(m machineDeployment, machineSets []clusterv1alpha1.MachineSet, mach
 		}
 	}
 	state.rollingOut = state.replacing || m.md.Status.ObservedGeneration < m.md.Generation
+	state.unavailable = m.md.Status.AvailableReplicas < ptr.Deref(m.md.Spec.Replicas, 1)
 
 	return state
 }
