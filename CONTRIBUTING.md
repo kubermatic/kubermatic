@@ -122,3 +122,34 @@ This is a rough outline of what a contributor's workflow looks like:
 - Submit a pull request to the original repository.
 
 Thanks for your contributions!
+
+## How to write a new e2e test
+
+This applies to new tests only. Leave existing tests as they are.
+
+This repository holds tests of KKP itself. Tests of the whole product, such as
+an upgrade of KKP, belong in the `conformance-ee` repository. It can also import
+the tests from this repository and run them against an installed KKP.
+
+- Create a package `pkg/test/e2e/<name>` with a function
+  `Run(ctx context.Context, t e2etest.T, env e2etest.Env)`. Put it in a file that
+  does not end in `_test.go` and has no build tag, so that other repositories can
+  import it.
+- Split `Run` into steps with `e2etest.Step`. When a step fails, its name is in
+  the failure message.
+- Get everything that `Run` needs from `env`. Do not read flags or environment
+  variables in `Run`, and do not create or delete the user cluster there.
+- `Run` can run against a cluster that is used by others. Restore what you change
+  with `t.Cleanup`, also when a step fails.
+- In `<name>_test.go`, with the build tag `e2e`, create the cluster with the
+  `jig` package and call `Run`. Delete that cluster with `t.Cleanup`, not with
+  `defer`, so that it still exists when the cleanup of `Run` starts. Add the flag
+  `-existing-cluster` to test a cluster that exists, and never delete that cluster.
+- Add a script in `hack/ci` and a Prow job in `.prow`.
+
+See `pkg/test/e2e/userclusterrbac` for an example. To run it against an existing
+cluster:
+
+```
+KUBECONFIG=<seed kubeconfig> go test -count=1 -v -tags e2e ./pkg/test/e2e/userclusterrbac -existing-cluster <cluster ID>
+```

@@ -207,6 +207,11 @@ Operator. The presubmit job for this script is currently not used.
 This script sets up a local KKP installation in kind, deploys a
 couple of test Presets and Users and then runs the OPA e2e tests.
 
+## run-user-cluster-rbac-e2e-tests.sh
+
+This script sets up a local KKP installation in kind and then runs the
+test that KKP restores its RBAC objects in a user cluster.
+
 ## run-user-ssh-key-agent-e2e-tests.sh
 
 TBD
