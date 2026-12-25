@@ -60,6 +60,9 @@ func TestGetTemplateData(t *testing.T) {
 				},
 				Spec: kubermaticv1.ClusterSpec{
 					HumanReadableName: "humanreadable-cluster-name",
+					Cloud: kubermaticv1.CloudSpec{
+						DatacenterName: "dc-a",
+					},
 				},
 				Status: kubermaticv1.ClusterStatus{
 					UserEmail: "owner@email.com",
@@ -74,7 +77,8 @@ func TestGetTemplateData(t *testing.T) {
 				},
 			}).Build(),
 			want: &TemplateData{
-				ClusterData{
+				DatacenterName: "dc-a",
+				Cluster: ClusterData{
 					Name:              "test-cluster",
 					HumanReadableName: "humanreadable-cluster-name",
 					OwnerEmail:        "owner@email.com",
@@ -117,6 +121,8 @@ func TestGetTemplateData(t *testing.T) {
 }
 
 func TestRenderValueTemplate(t *testing.T) {
+	const datacenterCondition = `{{ if eq .DatacenterName "dc-a" }}X{{ else if eq .DatacenterName "dc-b" }}Z{{ else }}UNMAPPED-{{ .DatacenterName }}{{ end }}`
+
 	tests := []struct {
 		name         string
 		values       map[string]any
@@ -237,6 +243,51 @@ func TestRenderValueTemplate(t *testing.T) {
 			},
 			want: map[string]any{
 				"missing": "",
+			},
+			wantErr: nil,
+		},
+		{
+			name: "case 7: rendering the datacenter name and a condition on it should succeed for dc-a",
+			values: map[string]any{
+				"datacenter": "{{ .DatacenterName }}",
+				"mapped":     datacenterCondition,
+			},
+			templateData: TemplateData{
+				DatacenterName: "dc-a",
+			},
+			want: map[string]any{
+				"datacenter": "dc-a",
+				"mapped":     "X",
+			},
+			wantErr: nil,
+		},
+		{
+			name: "case 8: rendering the datacenter name and a condition on it should succeed for dc-b",
+			values: map[string]any{
+				"datacenter": "{{ .DatacenterName }}",
+				"mapped":     datacenterCondition,
+			},
+			templateData: TemplateData{
+				DatacenterName: "dc-b",
+			},
+			want: map[string]any{
+				"datacenter": "dc-b",
+				"mapped":     "Z",
+			},
+			wantErr: nil,
+		},
+		{
+			name: "case 9: rendering the datacenter name and a condition on it should succeed for dc-c",
+			values: map[string]any{
+				"datacenter": "{{ .DatacenterName }}",
+				"mapped":     datacenterCondition,
+			},
+			templateData: TemplateData{
+				DatacenterName: "dc-c",
+			},
+			want: map[string]any{
+				"datacenter": "dc-c",
+				"mapped":     "UNMAPPED-dc-c",
 			},
 			wantErr: nil,
 		},
