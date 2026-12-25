@@ -119,6 +119,43 @@ func TestReconcile(t *testing.T) {
 			},
 		},
 		{
+			name:     "changing the template deletes the ClusterPolicy of the old template",
+			binding:  genPolicyBinding(testPolicyName, testClusterNamespace, "new-template"),
+			template: genPolicyTemplate("new-template", false),
+			cluster:  genCluster(testClusterName, true),
+			userObjects: []ctrlruntimeclient.Object{
+				genClusterPolicy("old-template", testPolicyName),
+				genClusterPolicy("other-template", "other-binding"),
+			},
+			validate: func(t *testing.T, seedClient, userClient ctrlruntimeclient.Client, binding *kubermaticv1.PolicyBinding) error {
+				return validateRetargetedClusterPolicies(userClient, "new-template")
+			},
+		},
+		{
+			name: "changing to a namespaced template deletes the ClusterPolicy of the old template",
+			binding: func() *kubermaticv1.PolicyBinding {
+				binding := genPolicyBinding(testPolicyName, testClusterNamespace, "new-template")
+				binding.Spec.KyvernoPolicyNamespace = &kubermaticv1.KyvernoPolicyNamespace{Name: "policy-namespace"}
+				return binding
+			}(),
+			template: genPolicyTemplate("new-template", true),
+			cluster:  genCluster(testClusterName, true),
+			userObjects: []ctrlruntimeclient.Object{
+				genClusterPolicy("old-template", testPolicyName),
+				genClusterPolicy("other-template", "other-binding"),
+			},
+			validate: func(t *testing.T, seedClient, userClient ctrlruntimeclient.Client, binding *kubermaticv1.PolicyBinding) error {
+				ctx := context.Background()
+
+				policy := &kyvernov1.Policy{}
+				if err := userClient.Get(ctx, ctrlruntimeclient.ObjectKey{Namespace: "policy-namespace", Name: "new-template"}, policy); err != nil {
+					return fmt.Errorf("Policy of the new template should be created: %w", err)
+				}
+
+				return validateRetargetedClusterPolicies(userClient, "")
+			},
+		},
+		{
 			name:     "namespaced policy without namespace remains inactive",
 			binding:  genPolicyBinding(testPolicyName, testClusterNamespace, testPolicyName),
 			template: genPolicyTemplate(testPolicyName, true),
@@ -676,6 +713,33 @@ func TestPolicyBindingRelevantClusterChangedPredicate(t *testing.T) {
 		t.Fatal("expected unchanged Kyverno state to be filtered")
 	}
 
+	projectChangedCluster := oldCluster.DeepCopy()
+	projectChangedCluster.Labels = map[string]string{kubermaticv1.ProjectIDLabelKey: "other-project"}
+	if !predicate.Update(ctrlruntimeevent.TypedUpdateEvent[*kubermaticv1.Cluster]{
+		ObjectOld: oldCluster,
+		ObjectNew: projectChangedCluster,
+	}) {
+		t.Fatal("expected project-id label change to pass predicate")
+	}
+
+	inheritedLabelsChangedCluster := oldCluster.DeepCopy()
+	inheritedLabelsChangedCluster.Status.InheritedLabels = map[string]string{"team": "red"}
+	if !predicate.Update(ctrlruntimeevent.TypedUpdateEvent[*kubermaticv1.Cluster]{
+		ObjectOld: oldCluster,
+		ObjectNew: inheritedLabelsChangedCluster,
+	}) {
+		t.Fatal("expected inherited labels change to pass predicate")
+	}
+
+	otherLabelChangedCluster := oldCluster.DeepCopy()
+	otherLabelChangedCluster.Labels = map[string]string{"team": "red"}
+	if predicate.Update(ctrlruntimeevent.TypedUpdateEvent[*kubermaticv1.Cluster]{
+		ObjectOld: oldCluster,
+		ObjectNew: otherLabelChangedCluster,
+	}) {
+		t.Fatal("expected change of other cluster labels to be filtered")
+	}
+
 	deletingCluster := oldCluster.DeepCopy()
 	now := metav1.Now()
 	deletingCluster.DeletionTimestamp = &now
@@ -751,6 +815,30 @@ func TestMapClusterToPolicyBindings(t *testing.T) {
 	}
 }
 
+// validateRetargetedClusterPolicies checks that the binding testPolicyName only owns the
+// ClusterPolicy activeName (none if empty) and that ClusterPolicies of other bindings are kept.
+func validateRetargetedClusterPolicies(userClient ctrlruntimeclient.Client, activeName string) error {
+	ctx := context.Background()
+
+	clusterPolicyList := &kyvernov1.ClusterPolicyList{}
+	if err := userClient.List(ctx, clusterPolicyList, ctrlruntimeclient.MatchingLabels{LabelPolicyBinding: testPolicyName}); err != nil {
+		return fmt.Errorf("failed to list ClusterPolicies: %w", err)
+	}
+	var names []string
+	for _, cp := range clusterPolicyList.Items {
+		names = append(names, cp.Name)
+	}
+	if activeName == "" && len(names) != 0 || activeName != "" && (len(names) != 1 || names[0] != activeName) {
+		return fmt.Errorf("expected the binding to own only ClusterPolicy %q, got %v", activeName, names)
+	}
+
+	if err := userClient.Get(ctx, ctrlruntimeclient.ObjectKey{Name: "other-template"}, &kyvernov1.ClusterPolicy{}); err != nil {
+		return fmt.Errorf("ClusterPolicy of another binding should be kept: %w", err)
+	}
+
+	return nil
+}
+
 func genCluster(name string, kyvernoEnabled bool) *kubermaticv1.Cluster {
 	cluster := &kubermaticv1.Cluster{
 		ObjectMeta: metav1.ObjectMeta{
@@ -777,6 +865,7 @@ func genPolicyTemplate(name string, namespaced bool) *kubermaticv1.PolicyTemplat
 		Spec: kubermaticv1.PolicyTemplateSpec{
 			Title:            "Test Policy",
 			Description:      "A test policy template",
+			Visibility:       kubermaticv1.PolicyTemplateVisibilityGlobal,
 			NamespacedPolicy: namespaced,
 			PolicySpec: runtime.RawExtension{
 				Raw: []byte(`{"rules":[]}`),
@@ -866,4 +955,215 @@ func notFoundKyvernoResourceError(kind string) error {
 	}
 
 	return apierrors.NewNotFound(schema.GroupResource{Group: "kyverno.io", Resource: resource}, "")
+}
+
+func TestReconcileAppliesOnlyTemplatesAllowedForTheProject(t *testing.T) {
+	const (
+		projectID      = "project-a"
+		otherProjectID = "project-b"
+	)
+
+	projectTemplate := func(projectID string) *kubermaticv1.PolicyTemplate {
+		template := genPolicyTemplate(testPolicyName, false)
+		template.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityProject
+		template.Spec.ProjectID = projectID
+		return template
+	}
+	globalTemplate := func(selector *metav1.LabelSelector) *kubermaticv1.PolicyTemplate {
+		template := genPolicyTemplate(testPolicyName, false)
+		template.Spec.Target = &kubermaticv1.PolicyTemplateTarget{ProjectSelector: selector}
+		return template
+	}
+	cluster := func(projectID string, inheritedLabels map[string]string) *kubermaticv1.Cluster {
+		cluster := genCluster(testClusterName, true)
+		if projectID != "" {
+			cluster.Labels = map[string]string{kubermaticv1.ProjectIDLabelKey: projectID}
+		}
+		cluster.Status.InheritedLabels = inheritedLabels
+		return cluster
+	}
+
+	testCases := []struct {
+		name          string
+		template      *kubermaticv1.PolicyTemplate
+		cluster       *kubermaticv1.Cluster
+		expectApplied bool
+	}{
+		{
+			name:          "Project template of the cluster's Project is applied",
+			template:      projectTemplate(projectID),
+			cluster:       cluster(projectID, nil),
+			expectApplied: true,
+		},
+		{
+			name:     "Project template of another Project is not applied",
+			template: projectTemplate(otherProjectID),
+			cluster:  cluster(projectID, nil),
+		},
+		{
+			name:     "Project template is not applied to a cluster without Project",
+			template: projectTemplate(projectID),
+			cluster:  cluster("", nil),
+		},
+		{
+			name:     "Project template without projectID is not applied to a cluster without Project",
+			template: projectTemplate(""),
+			cluster:  cluster("", nil),
+		},
+		{
+			name:          "Global template without target is applied",
+			template:      genPolicyTemplate(testPolicyName, false),
+			cluster:       cluster(projectID, nil),
+			expectApplied: true,
+		},
+		{
+			name:          "Global template with empty projectSelector is applied",
+			template:      globalTemplate(&metav1.LabelSelector{}),
+			cluster:       cluster(projectID, nil),
+			expectApplied: true,
+		},
+		{
+			name: "Global template whose matchLabels match the Project labels is applied",
+			template: globalTemplate(&metav1.LabelSelector{
+				MatchLabels: map[string]string{"team": "red", "env": "dev"},
+			}),
+			cluster:       cluster(projectID, map[string]string{"team": "red", "env": "dev", "extra": "x"}),
+			expectApplied: true,
+		},
+		{
+			name: "Global template whose matchExpressions match the Project labels is applied",
+			template: globalTemplate(&metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "team", Operator: metav1.LabelSelectorOpIn, Values: []string{"red"}},
+				},
+			}),
+			cluster:       cluster(projectID, map[string]string{"team": "red"}),
+			expectApplied: true,
+		},
+		{
+			name: "Global template whose matchLabels match only partly is not applied",
+			template: globalTemplate(&metav1.LabelSelector{
+				MatchLabels: map[string]string{"team": "red", "env": "prod"},
+			}),
+			cluster: cluster(projectID, map[string]string{"team": "red", "env": "dev"}),
+		},
+		{
+			name: "Global template whose matchExpressions do not match is not applied",
+			template: globalTemplate(&metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "team", Operator: metav1.LabelSelectorOpIn, Values: []string{"red"}},
+				},
+			}),
+			cluster: cluster(projectID, map[string]string{"team": "blue"}),
+		},
+		{
+			name: "Global template is not applied when only the cluster labels match",
+			template: globalTemplate(&metav1.LabelSelector{
+				MatchLabels: map[string]string{"team": "red"},
+			}),
+			cluster: func() *kubermaticv1.Cluster {
+				c := cluster(projectID, nil)
+				c.Labels["team"] = "red"
+				return c
+			}(),
+		},
+		{
+			name: "Global template with an invalid projectSelector is not applied",
+			template: globalTemplate(&metav1.LabelSelector{
+				MatchExpressions: []metav1.LabelSelectorRequirement{
+					{Key: "team", Operator: "Bogus", Values: []string{"red"}},
+				},
+			}),
+			cluster: cluster(projectID, map[string]string{"team": "red"}),
+		},
+		{
+			name: "Cluster template is not applied",
+			template: func() *kubermaticv1.PolicyTemplate {
+				template := genPolicyTemplate(testPolicyName, false)
+				template.Spec.Visibility = kubermaticv1.PolicyTemplateVisibilityCluster
+				return template
+			}(),
+			cluster: cluster(projectID, nil),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			// The binding was active, so a not allowed template must also remove its Kyverno resources.
+			binding := genActivePolicyBindingWithFinalizer(testPolicyName, testClusterNamespace, testPolicyName)
+
+			scheme := fake.NewScheme()
+			if err := kyvernov1.Install(scheme); err != nil {
+				t.Fatalf("failed to add kyverno to scheme: %v", err)
+			}
+			seedClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(tc.cluster, tc.template, binding).
+				WithStatusSubresource(binding).
+				Build()
+			userClient := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(genClusterPolicy(testPolicyName, testPolicyName)).
+				Build()
+
+			r := &reconciler{
+				seedClient:  seedClient,
+				userClient:  userClient,
+				log:         zap.NewNop().Sugar(),
+				recorder:    &events.FakeRecorder{},
+				namespace:   testClusterNamespace,
+				clusterName: testClusterName,
+				clusterIsPaused: func(ctx context.Context) (bool, error) {
+					return false, nil
+				},
+			}
+
+			request := reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(binding)}
+			if _, err := r.Reconcile(ctx, request); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+
+			updated := &kubermaticv1.PolicyBinding{}
+			if err := seedClient.Get(ctx, request.NamespacedName, updated); err != nil {
+				t.Fatalf("binding should be kept: %v", err)
+			}
+
+			clusterPolicy := &kyvernov1.ClusterPolicy{}
+			err := userClient.Get(ctx, ctrlruntimeclient.ObjectKey{Name: testPolicyName}, clusterPolicy)
+
+			if tc.expectApplied {
+				if err != nil {
+					t.Fatalf("ClusterPolicy should exist: %v", err)
+				}
+				if !meta.IsStatusConditionTrue(updated.Status.Conditions, string(kubermaticv1.PolicyBindingConditionReady)) {
+					t.Fatalf("binding should be ready, got %#v", updated.Status.Conditions)
+				}
+				return
+			}
+
+			if !apierrors.IsNotFound(err) {
+				t.Fatalf("ClusterPolicy should be deleted, got err=%v", err)
+			}
+			for _, conditionType := range []kubermaticv1.PolicyBindingConditionType{
+				kubermaticv1.PolicyBindingConditionTemplateValid,
+				kubermaticv1.PolicyBindingConditionKyvernoPolicyApplied,
+				kubermaticv1.PolicyBindingConditionReady,
+			} {
+				condition := getCondition(updated, conditionType)
+				if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != kubermaticv1.PolicyBindingReasonTemplateNotFound {
+					t.Fatalf("%s should be False with reason %s, got %#v", conditionType, kubermaticv1.PolicyBindingReasonTemplateNotFound, condition)
+				}
+			}
+			// The status must look exactly like a missing template.
+			templateValid := getCondition(updated, kubermaticv1.PolicyBindingConditionTemplateValid)
+			if expected := fmt.Sprintf("PolicyTemplate %s not found", testPolicyName); templateValid.Message != expected {
+				t.Fatalf("expected message %q, got %q", expected, templateValid.Message)
+			}
+			if updated.Status.Active == nil || *updated.Status.Active {
+				t.Fatalf("binding should be inactive, got %v", updated.Status.Active)
+			}
+		})
+	}
 }
