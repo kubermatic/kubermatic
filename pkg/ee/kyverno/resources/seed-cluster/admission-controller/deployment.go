@@ -37,6 +37,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/utils/ptr"
 )
 
@@ -107,7 +108,7 @@ func DeploymentReconciler(data kyverno.KyvernoData) reconciling.NamedDeploymentR
 					Name: "uc-admin-kubeconfig",
 					VolumeSource: corev1.VolumeSource{
 						Secret: &corev1.SecretVolumeSource{
-							SecretName: resources.InternalUserClusterAdminKubeconfigSecretName,
+							SecretName: kyverno.KyvernoAdmissionControllerKubeconfigSecretName,
 						},
 					},
 				},
@@ -203,8 +204,8 @@ func DeploymentReconciler(data kyverno.KyvernoData) reconciling.NamedDeploymentR
 						"--serverIP=kyverno-svc." + namespace + ".svc.cluster.local.",
 						fmt.Sprintf("--caSecretName=kyverno-svc.%s.svc.kyverno-tls-ca", namespace),
 						fmt.Sprintf("--tlsSecretName=kyverno-svc.%s.svc.kyverno-tls-pair", namespace),
-						fmt.Sprintf("--backgroundServiceAccountName=system:serviceaccount:%s:kyverno-background-controller", namespace),
-						fmt.Sprintf("--reportsServiceAccountName=system:serviceaccount:%s:kyverno-reports-controller", namespace),
+						"--backgroundServiceAccountName=" + serviceaccount.MakeUsername(namespace, kyverno.KyvernoBackgroundControllerServiceAccountName),
+						"--reportsServiceAccountName=" + serviceaccount.MakeUsername(namespace, kyverno.KyvernoReportsControllerServiceAccountName),
 					},
 					SecurityContext: &corev1.SecurityContext{
 						Capabilities: &corev1.Capabilities{

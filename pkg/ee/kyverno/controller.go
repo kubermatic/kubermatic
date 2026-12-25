@@ -44,6 +44,8 @@ import (
 	userclusterresources "k8c.io/kubermatic/v2/pkg/ee/kyverno/resources/user-cluster"
 	kuberneteshelper "k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/provider"
+	"k8c.io/kubermatic/v2/pkg/resources"
+	"k8c.io/kubermatic/v2/pkg/resources/certificates"
 	kkpreconciling "k8c.io/kubermatic/v2/pkg/resources/reconciling"
 	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 	"k8c.io/kubermatic/v2/pkg/util/kyverno"
@@ -54,6 +56,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -69,6 +72,8 @@ const (
 	ControllerName    = "kkp-kyverno-controller"
 	CleanupFinalizer  = "kubermatic.k8c.io/cleanup-kyverno"
 	healthCheckPeriod = 5 * time.Second
+	// resyncPeriod restores user cluster objects that somebody deleted, because nothing watches the user cluster.
+	resyncPeriod = 5 * time.Minute
 )
 
 // UserClusterClientProvider provides functionality to get a user cluster client.
@@ -283,6 +288,10 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		result = &reconcile.Result{}
 	}
 
+	if err == nil && result.IsZero() {
+		result.RequeueAfter = resyncPeriod
+	}
+
 	if err != nil {
 		r.recorder.Eventf(cluster, nil, corev1.EventTypeWarning, "ReconcilingError", "Reconciling", err.Error())
 	}
@@ -316,6 +325,15 @@ func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *ku
 	userClusterClient, err := r.userClusterConnectionProvider.GetClient(ctx, cluster)
 	if err != nil {
 		return fmt.Errorf("failed to get user cluster client: %w", err)
+	}
+
+	// first, so an admission policy that refuses the binding stops the rollout before any CRD changes
+	clusterRoleBindingCreators := []reconciling.NamedClusterRoleBindingReconcilerFactory{
+		userclusterresources.ClusterRoleBindingReconciler(cluster),
+	}
+
+	if err := reconciling.ReconcileClusterRoleBindings(ctx, clusterRoleBindingCreators, "", userClusterClient); err != nil {
+		return fmt.Errorf("failed to reconcile ClusterRoleBindings: %w", err)
 	}
 
 	namespaceCreators := []reconciling.NamedNamespaceReconcilerFactory{
@@ -391,6 +409,19 @@ func (r *reconciler) ensureSeedClusterNamespaceResources(ctx context.Context, cl
 	}
 
 	data := common.NewKyvernoData(ctx, cluster, r.Client, r.overwriteRegistry)
+	namespace := cluster.Status.NamespaceName
+	keyConfig := certificates.ClusterCertificateKeyConfigGetter(data)
+	secretCreators := []reconciling.NamedSecretReconcilerFactory{
+		resources.GetInternalKubeconfigReconciler(namespace, common.KyvernoAdmissionControllerKubeconfigSecretName,
+			serviceaccount.MakeUsername(namespace, common.KyvernoAdmissionControllerServiceAccountName), nil, data, r.log, keyConfig),
+		resources.GetInternalKubeconfigReconciler(namespace, common.KyvernoBackgroundControllerKubeconfigSecretName,
+			serviceaccount.MakeUsername(namespace, common.KyvernoBackgroundControllerServiceAccountName), nil, data, r.log, keyConfig),
+	}
+
+	if err := reconciling.ReconcileSecrets(ctx, secretCreators, namespace, r.Client); err != nil {
+		return fmt.Errorf("failed to reconcile Secrets: %w", err)
+	}
+
 	deploymentCreators := []reconciling.NamedDeploymentReconcilerFactory{
 		admissioncontrollerresources.DeploymentReconciler(data),
 		backgroundcontrollerresources.DeploymentReconciler(data),

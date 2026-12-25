@@ -76,4 +76,12 @@ const (
 	// Kyverno ConfigMaps.
 	KyvernoConfigMapName        = "kyverno"
 	KyvernoMetricsConfigMapName = "kyverno-metrics"
+
+	// Kubeconfigs that let the admission and background controllers reach the user cluster
+	// as their own service accounts, which Kyverno requires for generate rules.
+	KyvernoAdmissionControllerKubeconfigSecretName  = "kyverno-admission-controller-kubeconfig"
+	KyvernoBackgroundControllerKubeconfigSecretName = "kyverno-background-controller-kubeconfig"
+
+	// KyvernoControllersClusterRoleBindingName binds the controller service accounts in the user cluster.
+	KyvernoControllersClusterRoleBindingName = "kubermatic:kyverno-controllers"
 )
