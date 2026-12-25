@@ -189,13 +189,10 @@ cortex:
   nginx:
     replicas: 1
 
-loki-distributed:
+loki:
   loki:
-    structuredConfig:
-      ingester:
-        lifecycler:
-          ring:
-            replication_factor: 1
+    commonConfig:
+      replication_factor: 1
   ingester:
     replicas: 1
   distributor:
