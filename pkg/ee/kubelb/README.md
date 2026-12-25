@@ -1,8 +1,8 @@
 # KubeLB CCM integration
 
-KKP runs KubeLB EE CCM v1.5.0 in the Seed cluster and manages its RBAC,
+KKP runs KubeLB EE CCM v1.6.0 in the Seed cluster and manages its RBAC,
 SyncSecret CRD and TenantWAFPolicy CRD in the user cluster. The CRDs are sourced
-from the KubeLB EE v1.5.0 CCM chart. In mTLS mode, the tenant proxy runs in the
+from the KubeLB EE v1.6.0 CCM chart. In mTLS mode, the tenant proxy runs in the
 user cluster's `kube-system` namespace.
 
 ## Project defaults
@@ -32,6 +32,41 @@ reject such changes; see `kkpintegration.tenantProtection` in KubeLB.
 Upgrade the KubeLB CRDs before KKP. With a Tenant CRD older than KubeLB v1.6,
 KKP leaves the field out and the Tenant stays `External` until the CRDs are
 upgraded and the cluster is reconciled again.
+
+## Validating webhook
+
+The CCM serves a validating webhook for Services of type LoadBalancer, Ingresses
+and Gateway API resources. It refuses requests that KubeLB would reject later.
+This is early feedback and not the enforcement: the KubeLB manager applies the
+same rules without the webhook.
+
+The webhook is on by default. `disableWebhook` in the datacenter or cluster KubeLB
+settings turns it off, and a cluster cannot turn it on again if the datacenter
+turned it off. `extraArgs` cannot change the webhook flags. With
+`ingress-conversion-only` in `extraArgs`, the webhook is off.
+
+`webhookFailurePolicy` in the cluster settings overrides the datacenter:
+
+- `Ignore` (default): if the CCM does not answer, the API server accepts the
+  request without a message. If the API server cannot reach the CCM, such a
+  request can take up to 5 seconds longer.
+- `Fail`: if the CCM does not answer, new and changed Services of type
+  LoadBalancer, Ingresses and Gateway API resources outside of `kube-system` are
+  refused. Other Services and objects in deletion are not affected. This also
+  applies until the first CCM runs, for example after KubeLB was turned on.
+
+The controller in the Seed cluster creates the Service, the network policies and
+the serving certificate `kubelb-ccm-webhook-serving-cert`. The
+user-cluster-controller-manager registers the webhook as
+`kubermatic-kubelb-ccm` while this Secret exists, and reads the failure policy
+from its annotation.
+
+If the management cluster is down while the webhook is turned off, the CCM
+Deployment keeps the volume of the deleted Secret. A new CCM pod then waits until
+the management cluster is back.
+
+A CCM older than v1.6 does not know the webhook flags and exits. Set
+`disableWebhook` when you pin such an image.
 
 ## Images
 

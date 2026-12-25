@@ -25,6 +25,7 @@
 package resources
 
 import (
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -33,6 +34,12 @@ import (
 
 func ResourcesForDeletion() []ctrlruntimeclient.Object {
 	return []ctrlruntimeclient.Object{
+		// must stay first: with the failure policy Fail, it blocks writes while the CCM is gone.
+		&admissionregistrationv1.ValidatingWebhookConfiguration{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: WebhookConfigurationName,
+			},
+		},
 		// RBAC
 		&rbacv1.Role{
 			ObjectMeta: metav1.ObjectMeta{

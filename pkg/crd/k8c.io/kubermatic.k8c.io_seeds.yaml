@@ -670,6 +670,13 @@ spec:
                               disableIngressClass:
                                 description: DisableIngressClass is used to disable the ingress class `kubelb` filter for kubeLB.
                                 type: boolean
+                              disableWebhook:
+                                description: |-
+                                  DisableWebhook turns off, for the user clusters of this datacenter, the validating webhook of the kubeLB CCM.
+                                  By default, the webhook refuses Services of type LoadBalancer, Ingresses and Gateway API resources that kubeLB
+                                  would reject later. It gives early feedback only, kubeLB enforces the same rules without it. Clusters cannot
+                                  re-enable it.
+                                type: boolean
                               enableGatewayAPI:
                                 description: EnableGatewayAPI is used to configure the use of gateway API for kubeLB. Once enabled, Gateway API CRDs are installed for the user cluster.
                                 type: boolean
@@ -744,6 +751,17 @@ spec:
                                   UseLoadBalancerClass is used to configure the use of load balancer class `kubelb` for kubeLB. If false, kubeLB will manage all load balancers in the
                                   user cluster irrespective of the load balancer class.
                                 type: boolean
+                              webhookFailurePolicy:
+                                description: |-
+                                  WebhookFailurePolicy defines what happens to a request when the webhook of the kubeLB CCM does not answer.
+                                  With `Ignore`, the request is accepted without a message. With `Fail`, new and changed Services of type
+                                  LoadBalancer, Ingresses and Gateway API resources outside of kube-system are refused while the CCM is down.
+                                  Clusters can override this value.
+                                  Optional: Defaults to Ignore.
+                                enum:
+                                  - Ignore
+                                  - Fail
+                                type: string
                             type: object
                           kubevirt:
                             description: Kubevirt configures a KubeVirt datacenter.

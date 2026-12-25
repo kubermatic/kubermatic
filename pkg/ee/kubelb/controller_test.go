@@ -40,14 +40,19 @@ import (
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	clusterclient "k8c.io/kubermatic/v2/pkg/cluster/client"
 	"k8c.io/kubermatic/v2/pkg/controller/util"
+	kubelbresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources"
 	kubelbclusterresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources/kubelb-cluster"
+	kubelbseedresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources/seed-cluster"
 	kubelbuserclusterresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources/user-cluster"
 	"k8c.io/kubermatic/v2/pkg/resources"
+	"k8c.io/kubermatic/v2/pkg/resources/certificates/triple"
 	"k8c.io/kubermatic/v2/pkg/test/fake"
 	"k8c.io/kubermatic/v2/pkg/version/kubermatic"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -58,10 +63,12 @@ import (
 	"k8s.io/apimachinery/pkg/util/sets"
 	"k8s.io/client-go/tools/clientcmd"
 	clientcmdapi "k8s.io/client-go/tools/clientcmd/api"
+	"k8s.io/client-go/util/keyutil"
 	"k8s.io/client-go/util/workqueue"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -584,6 +591,14 @@ func newKubeLBResourceFixture(t *testing.T, tenant *unstructured.Unstructured, c
 	cluster := projectWatchCluster("active")
 	cluster.UID = "cluster-uid"
 	cluster.Status.Address.InternalName = "apiserver.example.test"
+	ca, err := triple.NewCA("root-ca")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caKey, err := keyutil.MarshalPrivateKeyToPEM(ca.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
 	seed := fake.NewClientBuilder().WithObjects(cluster,
 		&appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Name: resources.KubeLBDeploymentName, Namespace: cluster.Status.NamespaceName},
@@ -592,6 +607,10 @@ func newKubeLBResourceFixture(t *testing.T, tenant *unstructured.Unstructured, c
 			}}},
 		},
 		&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: resources.KubeLBCCMKubeconfigSecretName, Namespace: cluster.Status.NamespaceName}},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{Name: resources.CASecretName, Namespace: cluster.Status.NamespaceName},
+			Data:       map[string][]byte{resources.CACertSecretKey: triple.EncodeCertPEM(ca.Cert), resources.CAKeySecretKey: caKey},
+		},
 	).Build()
 	scheme := fake.NewScheme()
 	if err := apiextensionsv1.AddToScheme(scheme); err != nil {
@@ -629,6 +648,9 @@ func newKubeLBResourceFixture(t *testing.T, tenant *unstructured.Unstructured, c
 
 func (f *kubeLBResourceFixture) reconcile(t *testing.T, defaults string) (*reconcile.Result, error) {
 	t.Helper()
+	if err := f.r.reconcileWebhookResources(context.Background(), f.cluster, kubermaticv1.Datacenter{}); err != nil {
+		t.Fatal(err)
+	}
 	return util.ClusterReconcileWrapper(context.Background(), f.r.Client, "", f.cluster, kubermatic.Versions{GitVersion: "test"},
 		kubermaticv1.ClusterConditionKubeLBControllerReconcilingSuccess, func() (*reconcile.Result, error) {
 			return f.r.reconcileKubeLBResources(context.Background(), f.management, f.kubeconfig, f.cluster, kubermaticv1.Datacenter{}, &runtime.RawExtension{Raw: []byte(defaults)})
@@ -694,4 +716,230 @@ type resourceTestUserClients struct{ client ctrlruntimeclient.Client }
 
 func (p resourceTestUserClients) GetClient(context.Context, *kubermaticv1.Cluster, ...clusterclient.ConfigOption) (ctrlruntimeclient.Client, error) {
 	return p.client, nil
+}
+
+func TestReconcileWebhookResources(t *testing.T) {
+	ctx := context.Background()
+	f := newKubeLBResourceFixture(t, resourceTestTenant(), true, interceptor.Funcs{})
+	reconcile := func(dc *kubermaticv1.KubeLBDatacenterSettings) {
+		t.Helper()
+		if err := f.r.reconcileWebhookResources(ctx, f.cluster, kubermaticv1.Datacenter{Spec: kubermaticv1.DatacenterSpec{KubeLB: dc}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// an allow policy without the deny-all policy would block all other egress of the apiserver.
+	reconcile(nil)
+	f.assertWebhookResources(t, kubelbresources.WebhookServiceName, kubelbresources.WebhookServingCertSecretName, "kubelb-ccm-ingress")
+
+	f.cluster.Spec.Features = map[string]bool{kubermaticv1.ApiserverNetworkPolicy: true}
+	reconcile(nil)
+	all := []string{kubelbresources.WebhookServiceName, kubelbresources.WebhookServingCertSecretName, "kubelb-ccm-ingress", resources.NetworkPolicyKubeLBWebhookAllow}
+	f.assertWebhookResources(t, all...)
+
+	// the deny-all policy stays when the feature is turned off, so the allow policy must stay too.
+	f.cluster.Spec.Features = nil
+	reconcile(nil)
+	f.assertWebhookResources(t, all...)
+
+	reconcile(&kubermaticv1.KubeLBDatacenterSettings{DisableWebhook: true})
+	f.assertWebhookResources(t)
+}
+
+func TestWebhookEgressPolicy(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name    string
+		feature bool
+		denyAll bool
+		want    bool
+	}{
+		// alone, an allow policy would block all other egress of the apiserver.
+		{name: "no feature, no deny-all policy"},
+		{name: "feature, deny-all policy not created yet", feature: true, want: true},
+		{name: "feature turned off, deny-all policy left behind", denyAll: true, want: true},
+		{name: "feature and deny-all policy", feature: true, denyAll: true, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newKubeLBResourceFixture(t, resourceTestTenant(), true, interceptor.Funcs{})
+			f.cluster.Spec.Features = map[string]bool{kubermaticv1.ApiserverNetworkPolicy: test.feature}
+			if test.denyAll {
+				if err := f.seed.Create(ctx, &networkingv1.NetworkPolicy{ObjectMeta: metav1.ObjectMeta{
+					Name: resources.NetworkPolicyDefaultDenyAllEgress, Namespace: f.cluster.Status.NamespaceName,
+				}}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.r.reconcileWebhookResources(ctx, f.cluster, kubermaticv1.Datacenter{}); err != nil {
+				t.Fatal(err)
+			}
+
+			want := []string{kubelbresources.WebhookServiceName, kubelbresources.WebhookServingCertSecretName, "kubelb-ccm-ingress"}
+			if test.want {
+				want = append(want, resources.NetworkPolicyKubeLBWebhookAllow)
+			}
+			f.assertWebhookResources(t, want...)
+		})
+	}
+}
+
+func TestWebhookIsRemovedWhileManagementClusterIsDown(t *testing.T) {
+	ctx := context.Background()
+	for _, test := range []struct {
+		name string
+		run  func(*kubeLBResourceFixture) error
+	}{
+		{name: "webhook disabled", run: func(f *kubeLBResourceFixture) error {
+			f.cluster.Spec.KubeLB.DisableWebhook = true
+			if err := f.seed.Update(ctx, f.cluster); err != nil {
+				return err
+			}
+			_, err := f.r.reconcile(ctx, f.cluster)
+			return err
+		}},
+		{name: "KubeLB disabled or cluster deleted", run: func(f *kubeLBResourceFixture) error {
+			if err := f.r.handleKubeLBCleanup(ctx, f.cluster); err != nil {
+				return err
+			}
+			return errors.New("cleanup must fail")
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newKubeLBResourceFixture(t, resourceTestTenant(), true, interceptor.Funcs{})
+			if err := f.r.reconcileWebhookResources(ctx, f.cluster, kubermaticv1.Datacenter{}); err != nil {
+				t.Fatal(err)
+			}
+			hook := &admissionregistrationv1.ValidatingWebhookConfiguration{ObjectMeta: metav1.ObjectMeta{Name: kubelbuserclusterresources.WebhookConfigurationName}}
+			if err := f.user.Create(ctx, hook); err != nil {
+				t.Fatal(err)
+			}
+
+			kubeconfig, err := clientcmd.Write(clientcmdapi.Config{
+				Clusters:       map[string]*clientcmdapi.Cluster{"down": {Server: "https://127.0.0.1:1"}},
+				Contexts:       map[string]*clientcmdapi.Context{"down": {Cluster: "down"}},
+				CurrentContext: "down",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.seed.Create(ctx, &corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: "management", Namespace: "kubermatic"},
+				Data:       map[string][]byte{resources.KubeconfigSecretKey: kubeconfig},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			f.cluster.Spec.Cloud.DatacenterName = "dc"
+			f.r.seedGetter = func() (*kubermaticv1.Seed, error) {
+				return &kubermaticv1.Seed{Spec: kubermaticv1.SeedSpec{
+					Datacenters: map[string]kubermaticv1.Datacenter{"dc": {}},
+					KubeLB: &kubermaticv1.KubeLBSeedSettings{KubeLBSettings: kubermaticv1.KubeLBSettings{
+						Kubeconfig: corev1.ObjectReference{Name: "management", Namespace: "kubermatic"},
+					}},
+				}}, nil
+			}
+			f.r.projectsGetter = func() (map[string]*kubermaticv1.Project, error) {
+				return map[string]*kubermaticv1.Project{"project": {}}, nil
+			}
+
+			if err := test.run(f); err == nil || !strings.Contains(err.Error(), "127.0.0.1:1") {
+				t.Fatalf("expected a connection error, got %v", err)
+			}
+			f.assertWebhookResources(t)
+
+			// without KubeLB, the registration is removed here as well and not only by the user-cluster-controller-manager.
+			err = f.user.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(hook), hook)
+			if removed := apierrors.IsNotFound(err); removed == f.cluster.Spec.KubeLB.DisableWebhook {
+				t.Errorf("registration removed = %v, error %v", removed, err)
+			}
+		})
+	}
+}
+
+// assertWebhookResources checks which Seed objects of the webhook exist.
+func (f *kubeLBResourceFixture) assertWebhookResources(t *testing.T, want ...string) {
+	t.Helper()
+	var got []string
+	for _, obj := range kubelbseedresources.WebhookResourcesForDeletion(f.cluster.Status.NamespaceName) {
+		err := f.seed.Get(context.Background(), ctrlruntimeclient.ObjectKeyFromObject(obj), obj)
+		if err == nil {
+			got = append(got, obj.GetName())
+		} else if !apierrors.IsNotFound(err) {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("webhook resources = %v, want %v", got, want)
+	}
+}
+
+func TestEnqueueClustersForSeedAndSecret(t *testing.T) {
+	inDatacenter := func(cluster *kubermaticv1.Cluster, dc string) *kubermaticv1.Cluster {
+		cluster.Spec.Cloud.DatacenterName = dc
+		return cluster
+	}
+	paused := inDatacenter(projectWatchCluster("paused"), "dc")
+	paused.Spec.Pause = true
+	otherWorker := inDatacenter(projectWatchCluster("other-worker"), "dc")
+	otherWorker.Labels[kubermaticv1.WorkerNameLabelKey] = "other"
+
+	r := &reconciler{Client: fake.NewClientBuilder().WithObjects(
+		inDatacenter(projectWatchCluster("active"), "dc"),
+		inDatacenter(projectWatchCluster("other-datacenter"), "other"),
+		paused, otherWorker,
+	).Build()}
+	caSecret := func(cluster string) ctrlruntimeclient.Object {
+		return &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: resources.CASecretName, Namespace: "cluster-" + cluster}}
+	}
+
+	for _, test := range []struct {
+		name    string
+		handler handler.EventHandler
+		object  ctrlruntimeclient.Object
+		want    int
+	}{
+		{name: "seed", handler: r.enqueueClustersForSeed(), object: &kubermaticv1.Seed{Spec: kubermaticv1.SeedSpec{Datacenters: map[string]kubermaticv1.Datacenter{"dc": {}}}}, want: 1},
+		{name: "secret", handler: r.enqueueClusterForSecret(), object: caSecret("active"), want: 1},
+		{name: "secret of paused cluster", handler: r.enqueueClusterForSecret(), object: caSecret("paused")},
+		{name: "secret of other worker", handler: r.enqueueClusterForSecret(), object: caSecret("other-worker")},
+		{name: "secret outside of cluster namespaces", handler: r.enqueueClusterForSecret(), object: caSecret("unknown")},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			queue := workqueue.NewTypedRateLimitingQueue(workqueue.DefaultTypedControllerRateLimiter[reconcile.Request]())
+			t.Cleanup(queue.ShutDown)
+			test.handler.Create(context.Background(), event.CreateEvent{Object: test.object}, queue)
+			if queue.Len() != test.want {
+				t.Fatalf("enqueued %d clusters, want %d", queue.Len(), test.want)
+			}
+			if test.want > 0 {
+				if request, _ := queue.Get(); request.Name != "active" {
+					t.Errorf("enqueued cluster %q", request.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestDatacenterSettingsChangedPredicate(t *testing.T) {
+	seedWith := func(dc kubermaticv1.DatacenterSpec) *kubermaticv1.Seed {
+		return &kubermaticv1.Seed{Spec: kubermaticv1.SeedSpec{Datacenters: map[string]kubermaticv1.Datacenter{"dc": {Spec: dc}}}}
+	}
+	for _, test := range []struct {
+		name   string
+		change kubermaticv1.DatacenterSpec
+		want   bool
+	}{
+		{name: "unchanged"},
+		{name: "unrelated setting", change: kubermaticv1.DatacenterSpec{EnforceAuditLogging: true}},
+		{name: "webhook disabled", change: kubermaticv1.DatacenterSpec{KubeLB: &kubermaticv1.KubeLBDatacenterSettings{DisableWebhook: true}}, want: true},
+		{name: "extra args", change: kubermaticv1.DatacenterSpec{KubeLB: &kubermaticv1.KubeLBDatacenterSettings{ExtraArgs: map[string]string{"a": "b"}}}, want: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got := datacenterSettingsChangedPredicate().Update(event.UpdateEvent{ObjectOld: seedWith(kubermaticv1.DatacenterSpec{}), ObjectNew: seedWith(test.change)})
+			if got != test.want {
+				t.Errorf("got %v, want %v", got, test.want)
+			}
+		})
+	}
 }

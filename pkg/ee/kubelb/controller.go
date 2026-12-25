@@ -27,6 +27,7 @@ package kubelbcontroller
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +43,10 @@ import (
 	kubelbuserclusterresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources/user-cluster"
 	kuberneteshelper "k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/provider"
+	kubernetesprovider "k8c.io/kubermatic/v2/pkg/provider/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/resources"
+	"k8c.io/kubermatic/v2/pkg/resources/apiserver"
+	"k8c.io/kubermatic/v2/pkg/resources/certificates/triple"
 	kkpreconciling "k8c.io/kubermatic/v2/pkg/resources/reconciling"
 	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 	"k8c.io/kubermatic/v2/pkg/util/workerlabel"
@@ -50,6 +54,7 @@ import (
 	"k8c.io/reconciler/pkg/reconciling"
 
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -126,6 +131,9 @@ func Add(mgr manager.Manager, numWorkers int, workerName string, overwriteRegist
 		}).
 		For(&kubermaticv1.Cluster{}, builder.WithPredicates(workerlabel.Predicate(workerName), clusterIsAlive)).
 		Watches(&kubermaticv1.Project{}, reconciler.enqueueClustersForProject(), builder.WithPredicates(projectDefaultsChangedPredicate())).
+		Watches(&kubermaticv1.Seed{}, reconciler.enqueueClustersForSeed(), builder.WithPredicates(datacenterSettingsChangedPredicate())).
+		// A new cluster CA requires a new serving certificate for the CCM webhook.
+		Watches(&corev1.Secret{}, reconciler.enqueueClusterForSecret(), builder.WithPredicates(predicateutil.ByName(resources.CASecretName, kubelbresources.WebhookServingCertSecretName))).
 		Build(reconciler)
 
 	return err
@@ -243,7 +251,73 @@ func (r *reconciler) reconcile(ctx context.Context, cluster *kubermaticv1.Cluste
 		}
 	}
 
+	// This does not need the management cluster, so the webhook can be turned off while that cluster is down.
+	if err := r.reconcileWebhookResources(ctx, cluster, datacenter); err != nil {
+		return nil, err
+	}
+
 	return r.reconcileKubeLBResources(ctx, kubeLBManagementClient, kubeLBManagementKubeConfig, cluster, datacenter, project.Spec.DefaultTenantSpec)
+}
+
+// reconcileWebhookResources manages everything in the cluster namespace that the CCM webhook needs, except for
+// the CCM Deployment.
+func (r *reconciler) reconcileWebhookResources(ctx context.Context, cluster *kubermaticv1.Cluster, dc kubermaticv1.Datacenter) error {
+	namespace := cluster.Status.NamespaceName
+
+	failurePolicy, enabled := kubelbresources.WebhookFailurePolicy(cluster.Spec.KubeLB, dc.Spec.KubeLB)
+	if !enabled {
+		return r.ensureSeedClusterResourcesAreRemoved(ctx, kubelbseedresources.WebhookResourcesForDeletion(namespace))
+	}
+
+	if err := reconciling.ReconcileServices(ctx, []reconciling.NamedServiceReconcilerFactory{
+		kubelbseedresources.WebhookServiceReconciler(),
+	}, namespace, r.Client); err != nil {
+		return fmt.Errorf("failed to reconcile webhook service: %w", err)
+	}
+
+	networkPolicyReconcilers := []reconciling.NamedNetworkPolicyReconcilerFactory{
+		kubelbseedresources.WebhookNetworkPolicyReconciler(),
+	}
+	denyAll, err := r.apiserverEgressDenied(ctx, cluster)
+	if err != nil {
+		return err
+	}
+	if denyAll {
+		networkPolicyReconcilers = append(networkPolicyReconcilers, apiserver.KubeLBWebhookAllowReconciler())
+	}
+	if err := reconciling.ReconcileNetworkPolicies(ctx, networkPolicyReconcilers, namespace, r.Client); err != nil {
+		return fmt.Errorf("failed to reconcile webhook network policies: %w", err)
+	}
+
+	// The Secret comes last, because it makes the user-cluster-controller-manager register the webhook.
+	caGetter := func() (*triple.KeyPair, error) {
+		return resources.GetClusterRootCA(ctx, namespace, r.Client)
+	}
+	if err := reconciling.ReconcileSecrets(ctx, []reconciling.NamedSecretReconcilerFactory{
+		kubelbseedresources.WebhookServingCertSecretReconciler(cluster, caGetter, failurePolicy),
+	}, namespace, r.Client); err != nil {
+		return fmt.Errorf("failed to reconcile webhook serving certificate: %w", err)
+	}
+
+	return nil
+}
+
+// apiserverEgressDenied reports whether the apiserver needs an allow policy to reach the CCM webhook. The feature
+// alone does not tell, because KKP keeps the deny-all policy when the feature is turned off. Without the deny-all
+// policy, an allow policy must not be created, as it would block all other egress of the apiserver.
+func (r *reconciler) apiserverEgressDenied(ctx context.Context, cluster *kubermaticv1.Cluster) (bool, error) {
+	if cluster.Spec.Features[kubermaticv1.ApiserverNetworkPolicy] {
+		return true, nil
+	}
+
+	key := types.NamespacedName{Namespace: cluster.Status.NamespaceName, Name: resources.NetworkPolicyDefaultDenyAllEgress}
+	if err := r.Get(ctx, key, &networkingv1.NetworkPolicy{}); err != nil {
+		if apierrors.IsNotFound(err) {
+			return false, nil
+		}
+		return false, fmt.Errorf("failed to get network policy %q: %w", key.Name, err)
+	}
+	return true, nil
 }
 
 func (r *reconciler) reconcileKubeLBResources(ctx context.Context, kubeLBManagementClient ctrlruntimeclient.Client, kubeLBManagementKubeConfig []byte, cluster *kubermaticv1.Cluster, datacenter kubermaticv1.Datacenter, defaultTenantSpec *runtime.RawExtension) (*reconcile.Result, error) {
@@ -583,18 +657,72 @@ func (r *reconciler) enqueueClustersForProject() handler.EventHandler {
 			return nil
 		}
 
-		var requests []reconcile.Request
-		for _, cluster := range clusters.Items {
-			// Mapped requests bypass the predicates on the Cluster watch.
-			if cluster.Labels[kubermaticv1.WorkerNameLabelKey] != r.workerName ||
-				cluster.Spec.Pause || cluster.Status.NamespaceName == "" ||
-				!cluster.DeletionTimestamp.IsZero() || !cluster.Spec.IsKubeLBEnabled() {
-				continue
-			}
-			requests = append(requests, reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(&cluster)})
-		}
-		return requests
+		return r.requestsForClusters(clusters.Items)
 	})
+}
+
+// requestsForClusters drops all clusters that must not be reconciled. Mapped requests bypass the predicates
+// on the Cluster watch.
+func (r *reconciler) requestsForClusters(clusters []kubermaticv1.Cluster) []reconcile.Request {
+	var requests []reconcile.Request
+	for _, cluster := range clusters {
+		if cluster.Labels[kubermaticv1.WorkerNameLabelKey] != r.workerName ||
+			cluster.Spec.Pause || cluster.Status.NamespaceName == "" ||
+			!cluster.DeletionTimestamp.IsZero() || !cluster.Spec.IsKubeLBEnabled() {
+			continue
+		}
+		requests = append(requests, reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(&cluster)})
+	}
+	return requests
+}
+
+func (r *reconciler) enqueueClustersForSeed() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj ctrlruntimeclient.Object) []reconcile.Request {
+		clusters := &kubermaticv1.ClusterList{}
+		if err := r.List(ctx, clusters); err != nil {
+			utilruntime.HandleError(fmt.Errorf("failed to list clusters for KubeLB seed %q: %w", obj.GetName(), err))
+			return nil
+		}
+
+		datacenters := obj.(*kubermaticv1.Seed).Spec.Datacenters
+		return r.requestsForClusters(slices.DeleteFunc(clusters.Items, func(cluster kubermaticv1.Cluster) bool {
+			_, found := datacenters[cluster.Spec.Cloud.DatacenterName]
+			return !found
+		}))
+	})
+}
+
+func (r *reconciler) enqueueClusterForSecret() handler.EventHandler {
+	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj ctrlruntimeclient.Object) []reconcile.Request {
+		cluster, err := kubernetesprovider.ClusterFromNamespace(ctx, r, obj.GetNamespace())
+		if err != nil {
+			utilruntime.HandleError(fmt.Errorf("failed to find cluster for KubeLB secret in namespace %q: %w", obj.GetNamespace(), err))
+			return nil
+		}
+		if cluster == nil {
+			return nil
+		}
+		return r.requestsForClusters([]kubermaticv1.Cluster{*cluster})
+	})
+}
+
+// datacenterSettingsChangedPredicate only lets Seed updates pass that change the KubeLB settings of a datacenter.
+func datacenterSettingsChangedPredicate() predicate.Predicate {
+	return predicate.Funcs{
+		// All clusters are reconciled on startup anyway.
+		CreateFunc: func(event.CreateEvent) bool { return false },
+		UpdateFunc: func(e event.UpdateEvent) bool {
+			oldDatacenters := e.ObjectOld.(*kubermaticv1.Seed).Spec.Datacenters
+			for name, dc := range e.ObjectNew.(*kubermaticv1.Seed).Spec.Datacenters {
+				if !apiequality.Semantic.DeepEqual(oldDatacenters[name].Spec.KubeLB, dc.Spec.KubeLB) {
+					return true
+				}
+			}
+			return false
+		},
+		DeleteFunc:  func(event.DeleteEvent) bool { return false },
+		GenericFunc: func(event.GenericEvent) bool { return false },
+	}
 }
 
 func projectDefaultsChangedPredicate() predicate.Predicate {

@@ -26,6 +26,7 @@ import (
 	"k8c.io/kubermatic/sdk/v2/semver"
 	"k8c.io/machine-controller/sdk/providerconfig"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -345,6 +346,17 @@ type KubeLB struct {
 	// and stops KKP from removing the upstream Gateway API safe-upgrades policy. Protection is also off when
 	// the KubermaticConfiguration or the datacenter disables it.
 	DisableGatewayAPIProtection bool `json:"disableGatewayAPIProtection,omitempty"`
+	// DisableWebhook turns off the validating webhook of the kubeLB CCM. By default, the webhook refuses Services
+	// of type LoadBalancer, Ingresses and Gateway API resources that kubeLB would reject later, for example because
+	// of a hostname that is not allowed or a reached limit. It gives early feedback only, kubeLB enforces the same
+	// rules without it. The webhook is also off when the datacenter disables it.
+	DisableWebhook bool `json:"disableWebhook,omitempty"`
+	// WebhookFailurePolicy defines what happens to a request when the webhook of the kubeLB CCM does not answer.
+	// With `Ignore`, the request is accepted without a message. With `Fail`, new and changed Services of type
+	// LoadBalancer, Ingresses and Gateway API resources outside of kube-system are refused while the CCM is down.
+	// If unset, the value of the datacenter is used.
+	// +kubebuilder:validation:Enum=Ignore;Fail
+	WebhookFailurePolicy admissionregistrationv1.FailurePolicyType `json:"webhookFailurePolicy,omitempty"`
 	// ExtraArgs are additional arbitrary flags to pass to the kubeLB CCM for the user cluster.
 	ExtraArgs map[string]string `json:"extraArgs,omitempty"`
 }

@@ -25,6 +25,7 @@
 package resources
 
 import (
+	kubelbresources "k8c.io/kubermatic/v2/pkg/ee/kubelb/resources"
 	"k8c.io/kubermatic/v2/pkg/resources"
 
 	corev1 "k8s.io/api/core/v1"
@@ -47,6 +48,17 @@ func getKubeLBManagerKubeconfigVolume() corev1.Volume {
 		VolumeSource: corev1.VolumeSource{
 			Secret: &corev1.SecretVolumeSource{
 				SecretName: resources.KubeLBManagerKubeconfigSecretName,
+			},
+		},
+	}
+}
+
+func getWebhookServingCertVolume() corev1.Volume {
+	return corev1.Volume{
+		Name: kubelbresources.WebhookServingCertSecretName,
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: kubelbresources.WebhookServingCertSecretName,
 			},
 		},
 	}

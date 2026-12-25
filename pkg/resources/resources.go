@@ -936,6 +936,8 @@ const (
 	KubeLBManagerKubeconfigSecretName = "kubelb-manager-kubeconfig"
 	// KubeLBAppName is the name of the kubelb app.
 	KubeLBAppName = "kubelb-ccm"
+	// KubeLBWebhookListenPort is the port on which the kubelb CCM serves its validating webhook.
+	KubeLBWebhookListenPort = 9443
 )
 
 const (
@@ -1055,6 +1057,7 @@ const (
 	NetworkPolicySeedApiserverAllow                 = "seed-apiserver-allow"
 	NetworkPolicyApiserverInternalAllow             = "apiserver-internal-allow"
 	NetworkPolicyKyvernoWebhookAllow                = "kyverno-webhook-allow"
+	NetworkPolicyKubeLBWebhookAllow                 = "kubelb-webhook-allow"
 	NetworkPolicyAuthorizationWebhookAllow          = "authorization-webhook-allow"
 )
 

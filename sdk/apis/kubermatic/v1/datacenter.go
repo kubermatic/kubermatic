@@ -26,6 +26,7 @@ import (
 
 	"k8c.io/machine-controller/sdk/providerconfig"
 
+	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
@@ -1410,6 +1411,18 @@ type KubeLBDatacenterSettings struct {
 	// the Gateway API CRDs for the kubeLB CCM, and stops KKP from removing the upstream Gateway API
 	// safe-upgrades policy. Clusters cannot re-enable it.
 	DisableGatewayAPIProtection bool `json:"disableGatewayAPIProtection,omitempty"`
+	// DisableWebhook turns off, for the user clusters of this datacenter, the validating webhook of the kubeLB CCM.
+	// By default, the webhook refuses Services of type LoadBalancer, Ingresses and Gateway API resources that kubeLB
+	// would reject later. It gives early feedback only, kubeLB enforces the same rules without it. Clusters cannot
+	// re-enable it.
+	DisableWebhook bool `json:"disableWebhook,omitempty"`
+	// WebhookFailurePolicy defines what happens to a request when the webhook of the kubeLB CCM does not answer.
+	// With `Ignore`, the request is accepted without a message. With `Fail`, new and changed Services of type
+	// LoadBalancer, Ingresses and Gateway API resources outside of kube-system are refused while the CCM is down.
+	// Clusters can override this value.
+	// Optional: Defaults to Ignore.
+	// +kubebuilder:validation:Enum=Ignore;Fail
+	WebhookFailurePolicy admissionregistrationv1.FailurePolicyType `json:"webhookFailurePolicy,omitempty"`
 	// ExtraArgs are additional arbitrary flags to pass to the kubeLB CCM for the user cluster. These args are propagated to all the user clusters unless overridden at a cluster level.
 	ExtraArgs map[string]string `json:"extraArgs,omitempty"`
 }

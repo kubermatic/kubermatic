@@ -4214,6 +4214,13 @@ spec:
                         and stops KKP from removing the upstream Gateway API safe-upgrades policy. Protection is also off when
                         the KubermaticConfiguration or the datacenter disables it.
                       type: boolean
+                    disableWebhook:
+                      description: |-
+                        DisableWebhook turns off the validating webhook of the kubeLB CCM. By default, the webhook refuses Services
+                        of type LoadBalancer, Ingresses and Gateway API resources that kubeLB would reject later, for example because
+                        of a hostname that is not allowed or a reached limit. It gives early feedback only, kubeLB enforces the same
+                        rules without it. The webhook is also off when the datacenter disables it.
+                      type: boolean
                     enableGatewayAPI:
                       description: EnableGatewayAPI is used to enable Gateway API for KubeLB. Once enabled, KubeLB installs the Gateway API CRDs in the user cluster.
                       type: boolean
@@ -4230,6 +4237,16 @@ spec:
                         UseLoadBalancerClass is used to configure the use of load balancer class `kubelb` for kubeLB. If false, kubeLB will manage all load balancers in the
                         user cluster irrespective of the load balancer class.
                       type: boolean
+                    webhookFailurePolicy:
+                      description: |-
+                        WebhookFailurePolicy defines what happens to a request when the webhook of the kubeLB CCM does not answer.
+                        With `Ignore`, the request is accepted without a message. With `Fail`, new and changed Services of type
+                        LoadBalancer, Ingresses and Gateway API resources outside of kube-system are refused while the CCM is down.
+                        If unset, the value of the datacenter is used.
+                      enum:
+                        - Ignore
+                        - Fail
+                      type: string
                   required:
                     - enabled
                   type: object
