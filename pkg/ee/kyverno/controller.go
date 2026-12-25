@@ -72,6 +72,8 @@ const (
 	ControllerName    = "kkp-kyverno-controller"
 	CleanupFinalizer  = "kubermatic.k8c.io/cleanup-kyverno"
 	healthCheckPeriod = 5 * time.Second
+	// resyncPeriod restores user cluster objects that somebody deleted, because nothing watches the user cluster.
+	resyncPeriod = 5 * time.Minute
 )
 
 // UserClusterClientProvider provides functionality to get a user cluster client.
@@ -286,6 +288,10 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		result = &reconcile.Result{}
 	}
 
+	if err == nil && result.IsZero() {
+		result.RequeueAfter = resyncPeriod
+	}
+
 	if err != nil {
 		r.recorder.Eventf(cluster, nil, corev1.EventTypeWarning, "ReconcilingError", "Reconciling", err.Error())
 	}
@@ -321,6 +327,15 @@ func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *ku
 		return fmt.Errorf("failed to get user cluster client: %w", err)
 	}
 
+	// first, so an admission policy that refuses the binding stops the rollout before any CRD changes
+	clusterRoleBindingCreators := []reconciling.NamedClusterRoleBindingReconcilerFactory{
+		userclusterresources.ClusterRoleBindingReconciler(cluster),
+	}
+
+	if err := reconciling.ReconcileClusterRoleBindings(ctx, clusterRoleBindingCreators, "", userClusterClient); err != nil {
+		return fmt.Errorf("failed to reconcile ClusterRoleBindings: %w", err)
+	}
+
 	namespaceCreators := []reconciling.NamedNamespaceReconcilerFactory{
 		userclusterresources.NamespaceReconciler(cluster),
 	}
@@ -340,14 +355,6 @@ func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *ku
 
 	if err := reconciling.ReconcileConfigMaps(ctx, configMapCreators, cluster.Status.NamespaceName, userClusterClient); err != nil {
 		return fmt.Errorf("failed to reconcile ConfigMaps: %w", err)
-	}
-
-	clusterRoleBindingCreators := []reconciling.NamedClusterRoleBindingReconcilerFactory{
-		userclusterresources.ClusterRoleBindingReconciler(cluster),
-	}
-
-	if err := reconciling.ReconcileClusterRoleBindings(ctx, clusterRoleBindingCreators, "", userClusterClient); err != nil {
-		return fmt.Errorf("failed to reconcile ClusterRoleBindings: %w", err)
 	}
 
 	return nil

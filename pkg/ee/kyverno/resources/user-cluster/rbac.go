@@ -32,9 +32,9 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 )
 
-// ClusterRoleBindingReconciler grants the Kyverno controller service accounts cluster-admin, the
-// same access the controllers have through their kubeconfigs. Kyverno checks these service
-// accounts before it accepts generate rules and cleanup policies.
+// ClusterRoleBindingReconciler grants the Kyverno controller service accounts cluster-admin.
+// The admission and background controllers use these identities through their kubeconfigs, and
+// Kyverno checks all three accounts before it accepts generate rules and cleanup policies.
 func ClusterRoleBindingReconciler(cluster *kubermaticv1.Cluster) reconciling.NamedClusterRoleBindingReconcilerFactory {
 	return func() (string, reconciling.ClusterRoleBindingReconciler) {
 		return commonseedresources.KyvernoControllersClusterRoleBindingName, func(crb *rbacv1.ClusterRoleBinding) (*rbacv1.ClusterRoleBinding, error) {
