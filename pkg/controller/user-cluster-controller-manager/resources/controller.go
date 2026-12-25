@@ -103,6 +103,7 @@ func Add(
 	ccmMigration bool,
 	ccmMigrationCompleted bool,
 	kubeVirtAcceleratorQuota bool,
+	secureBootEnforcement kubermaticv1.KubeVirtSecureBootEnforcement,
 	kyvernoEnabled bool,
 	log *zap.SugaredLogger) error {
 	r := &reconciler{
@@ -136,6 +137,7 @@ func Add(
 		ccmMigration:              ccmMigration,
 		ccmMigrationCompleted:     ccmMigrationCompleted,
 		kubeVirtAcceleratorQuota:  kubeVirtAcceleratorQuota,
+		secureBootEnforcement:     secureBootEnforcement,
 		kyvernoEnabled:            kyvernoEnabled,
 	}
 
@@ -271,6 +273,7 @@ type reconciler struct {
 	ccmMigration              bool
 	ccmMigrationCompleted     bool
 	kubeVirtAcceleratorQuota  bool
+	secureBootEnforcement     kubermaticv1.KubeVirtSecureBootEnforcement
 	kyvernoEnabled            bool
 
 	rLock                      *sync.Mutex

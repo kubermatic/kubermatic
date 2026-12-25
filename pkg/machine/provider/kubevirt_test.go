@@ -21,6 +21,7 @@ import (
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/machine-controller/sdk/cloudprovider/kubevirt"
+	"k8c.io/machine-controller/sdk/providerconfig"
 )
 
 func TestKubevirtConfigBuilder(t *testing.T) {
@@ -44,7 +45,7 @@ type kubevirtTestcase struct {
 }
 
 func (tt *kubevirtTestcase) Run(cluster *kubermaticv1.Cluster) (*kubevirt.RawConfig, error) {
-	return CompleteKubevirtProviderSpec(tt.Input(), cluster, tt.datacenter)
+	return CompleteKubevirtProviderSpec(tt.Input(), cluster, tt.datacenter, providerconfig.OperatingSystemUbuntu)
 }
 
 var _ testcase[kubevirt.RawConfig] = &kubevirtTestcase{}
@@ -54,12 +55,12 @@ func TestCompleteKubevirtProviderSpec(t *testing.T) {
 		datacenter := &kubermaticv1.DatacenterSpecKubevirt{}
 
 		cluster := &kubermaticv1.Cluster{}
-		if _, err := CompleteKubevirtProviderSpec(nil, cluster, datacenter); err == nil {
+		if _, err := CompleteKubevirtProviderSpec(nil, cluster, datacenter, providerconfig.OperatingSystemUbuntu); err == nil {
 			t.Error("Should have complained about invalid provider, but returned nil error.")
 		}
 
 		cluster.Spec.Cloud.Kubevirt = &kubermaticv1.KubevirtCloudSpec{}
-		if _, err := CompleteKubevirtProviderSpec(nil, cluster, datacenter); err != nil {
+		if _, err := CompleteKubevirtProviderSpec(nil, cluster, datacenter, providerconfig.OperatingSystemUbuntu); err != nil {
 			t.Errorf("Cluster is now matching Kubevirt, should not have returned an error, but got: %v", err)
 		}
 	})
@@ -199,6 +200,44 @@ func TestExtractKubeVirtOsImageURLOrDataVolumeNsName(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := extractKubeVirtOsImageURLOrDataVolumeNsName(tt.args.namespace, tt.args.osImage); got != tt.want {
 				t.Errorf("extractKubeVirtOsImageURLOrDataVolumeNsName() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestCompleteKubevirtProviderSpecSecureBoot(t *testing.T) {
+	testcases := []struct {
+		name        string
+		enforcement kubermaticv1.KubeVirtSecureBootEnforcement
+		setting     kubermaticv1.KubeVirtMachineDeploymentSecureBoot
+		os          providerconfig.OperatingSystem
+		input       kubevirt.BootMode
+		expected    kubevirt.BootMode
+	}{
+		{name: "no policy keeps bootMode unset", os: providerconfig.OperatingSystemUbuntu},
+		{name: "audit keeps bootMode unset", enforcement: kubermaticv1.KubeVirtSecureBootEnforcementAudit, os: providerconfig.OperatingSystemUbuntu},
+		{name: "enforce defaults unset bootMode", enforcement: kubermaticv1.KubeVirtSecureBootEnforcementEnforce, os: providerconfig.OperatingSystemUbuntu, expected: kubevirt.BootModeUEFISecureBoot},
+		{name: "enforce defaults Flatcar too", enforcement: kubermaticv1.KubeVirtSecureBootEnforcementEnforce, os: providerconfig.OperatingSystemFlatcar, expected: kubevirt.BootModeUEFISecureBoot},
+		{name: "enforce keeps an explicit value", enforcement: kubermaticv1.KubeVirtSecureBootEnforcementEnforce, os: providerconfig.OperatingSystemUbuntu, input: kubevirt.BootModeBIOS, expected: kubevirt.BootModeBIOS},
+		{name: "cluster setting defaults unset bootMode", setting: kubermaticv1.KubeVirtMachineDeploymentSecureBootEnabled, os: providerconfig.OperatingSystemUbuntu, expected: kubevirt.BootModeUEFISecureBoot},
+		{name: "cluster setting skips Flatcar", setting: kubermaticv1.KubeVirtMachineDeploymentSecureBootEnabled, os: providerconfig.OperatingSystemFlatcar},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := genCluster(kubermaticv1.CloudSpec{
+				ProviderName: string(kubermaticv1.KubevirtCloudProvider),
+				Kubevirt:     &kubermaticv1.KubevirtCloudSpec{MachineDeploymentSecureBoot: tc.setting},
+			})
+			input := NewKubevirtConfig().Build()
+			input.VirtualMachine.BootMode = tc.input
+
+			completed, err := CompleteKubevirtProviderSpec(&input, cluster, &kubermaticv1.DatacenterSpecKubevirt{SecureBootEnforcement: tc.enforcement}, tc.os)
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if completed.VirtualMachine.BootMode != tc.expected {
+				t.Errorf("expected bootMode %q, got %q", tc.expected, completed.VirtualMachine.BootMode)
 			}
 		})
 	}

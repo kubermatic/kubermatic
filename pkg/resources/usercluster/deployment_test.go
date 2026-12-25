@@ -404,3 +404,33 @@ func TestGetLabelArgsValue(t *testing.T) {
 		})
 	}
 }
+
+func TestKubeVirtSecureBootEnforcementArgument(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		enforcement  kubermaticv1.KubeVirtSecureBootEnforcement
+		wantArgument string
+	}{
+		{name: "unset"},
+		{name: "audit", enforcement: kubermaticv1.KubeVirtSecureBootEnforcementAudit, wantArgument: "-kubevirt-secure-boot-enforcement=Audit"},
+		{name: "enforce", enforcement: kubermaticv1.KubeVirtSecureBootEnforcementEnforce, wantArgument: "-kubevirt-secure-boot-enforcement=Enforce"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := newDeploymentTestData(true, false)
+			data.DC().Spec.Kubevirt.SecureBootEnforcement = tc.enforcement
+			_, reconcile := DeploymentReconciler(data)()
+
+			deployment, err := reconcile(&appsv1.Deployment{})
+			if err != nil {
+				t.Fatalf("failed to reconcile user-cluster-controller deployment: %v", err)
+			}
+
+			for _, mode := range []string{"Audit", "Enforce"} {
+				argument := "-kubevirt-secure-boot-enforcement=" + mode
+				if got, want := deploymentContainsArgument(deployment, argument), argument == tc.wantArgument; got != want {
+					t.Errorf("argument %q present=%t, want %t", argument, got, want)
+				}
+			}
+		})
+	}
+}

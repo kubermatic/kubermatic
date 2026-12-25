@@ -20,7 +20,9 @@ import (
 	"flag"
 	"fmt"
 
+	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	kubermaticlog "k8c.io/kubermatic/v2/pkg/log"
+	"k8c.io/kubermatic/v2/pkg/machine/secureboot"
 	"k8c.io/kubermatic/v2/pkg/resources/certificates"
 	"k8c.io/kubermatic/v2/pkg/util/flagopts"
 	"k8c.io/kubermatic/v2/pkg/webhook"
@@ -37,6 +39,7 @@ type appOptions struct {
 	projectID              string
 	clusterName            string
 	kubeVirtInfraNamespace string
+	secureBootPolicy       secureboot.Policy
 }
 
 func initApplicationOptions() (appOptions, error) {
@@ -56,10 +59,14 @@ func initApplicationOptions() (appOptions, error) {
 	var projectID string
 	var clusterName string
 	var kubeVirtInfraNamespace string
+	var secureBootEnforcement string
+	var machineDeploymentSecureBoot string
 	flag.StringVar(&caBundleFile, "ca-bundle", "", "File containing the PEM-encoded CA bundle for all userclusters")
 	flag.StringVar(&projectID, "project-id", "", "Project ID in which cluster the webhook is running in")
 	flag.StringVar(&clusterName, "cluster-name", "", "Cluster name in which the webhook is running in")
 	flag.StringVar(&kubeVirtInfraNamespace, "kubevirt-infra-namespace", "", "KubeVirt infra-cluster namespace that holds the cluster's namespaced VirtualMachineInstancetypes")
+	flag.StringVar(&secureBootEnforcement, "kubevirt-secure-boot-enforcement", "", "Secure Boot enforcement mode of the KubeVirt datacenter (Audit or Enforce, empty for none)")
+	flag.StringVar(&machineDeploymentSecureBoot, "kubevirt-machine-deployment-secure-boot", "", "Secure Boot setting of the KubeVirt cluster for all MachineDeployments (Enabled, empty for none)")
 	flag.Parse()
 
 	caBundle, err := certificates.NewCABundleFromFile(caBundleFile)
@@ -70,6 +77,21 @@ func initApplicationOptions() (appOptions, error) {
 	c.projectID = projectID
 	c.clusterName = clusterName
 	c.kubeVirtInfraNamespace = kubeVirtInfraNamespace
+
+	switch kubermaticv1.KubeVirtSecureBootEnforcement(secureBootEnforcement) {
+	case "", kubermaticv1.KubeVirtSecureBootEnforcementAudit, kubermaticv1.KubeVirtSecureBootEnforcementEnforce:
+	default:
+		return c, fmt.Errorf("invalid -kubevirt-secure-boot-enforcement %q", secureBootEnforcement)
+	}
+	switch kubermaticv1.KubeVirtMachineDeploymentSecureBoot(machineDeploymentSecureBoot) {
+	case "", kubermaticv1.KubeVirtMachineDeploymentSecureBootEnabled:
+	default:
+		return c, fmt.Errorf("invalid -kubevirt-machine-deployment-secure-boot %q", machineDeploymentSecureBoot)
+	}
+	c.secureBootPolicy = secureboot.Policy{
+		Enforcement:    kubermaticv1.KubeVirtSecureBootEnforcement(secureBootEnforcement),
+		ClusterSetting: kubermaticv1.KubeVirtMachineDeploymentSecureBoot(machineDeploymentSecureBoot),
+	}
 
 	if err := c.userWebhook.Validate(); err != nil {
 		return c, fmt.Errorf("invalid user cluster webhook configuration: %w", err)

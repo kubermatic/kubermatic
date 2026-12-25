@@ -274,7 +274,7 @@ func CompleteCloudProviderSpec(cloudProviderSpec interface{}, cloudProvider kube
 	case kubermaticv1.HetznerCloudProvider:
 		return provider.CompleteHetznerProviderSpec(assert[hetzner.RawConfig](cloudProviderSpec), cluster, datacenter.Spec.Hetzner)
 	case kubermaticv1.KubevirtCloudProvider:
-		return provider.CompleteKubevirtProviderSpec(assert[kubevirt.RawConfig](cloudProviderSpec), cluster, datacenter.Spec.Kubevirt)
+		return provider.CompleteKubevirtProviderSpec(assert[kubevirt.RawConfig](cloudProviderSpec), cluster, datacenter.Spec.Kubevirt, os)
 	case kubermaticv1.NutanixCloudProvider:
 		return provider.CompleteNutanixProviderSpec(assert[nutanix.RawConfig](cloudProviderSpec), cluster, datacenter.Spec.Nutanix, os)
 	case kubermaticv1.OpenstackCloudProvider:

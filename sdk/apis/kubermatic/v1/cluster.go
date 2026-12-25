@@ -669,10 +669,26 @@ const (
 	// This helps in ascertaining if the CSI addon can be removed from the cluster or not.
 	ClusterConditionCSIAddonInUse ClusterConditionType = "CSIAddonInUse"
 
+	// ClusterConditionSecureBootCompliant reports whether all KubeVirt MachineDeployments use Secure Boot.
+	// It exists only while the datacenter Secure Boot enforcement mode is set. It is not part of
+	// AllClusterConditionTypes, because a non-compliant cluster is still reconciled successfully.
+	ClusterConditionSecureBootCompliant ClusterConditionType = "SecureBootCompliant"
+	// ClusterConditionSecureBootRolloutCompleted reports whether KKP finished switching the
+	// MachineDeployments to Secure Boot. It exists only while spec.cloud.kubevirt.machineDeploymentSecureBoot
+	// is Enabled. It is not part of AllClusterConditionTypes.
+	ClusterConditionSecureBootRolloutCompleted ClusterConditionType = "SecureBootRolloutCompleted"
+
 	ReasonClusterUpdateSuccessful             = "ClusterUpdateSuccessful"
 	ReasonClusterUpdateInProgress             = "ClusterUpdateInProgress"
 	ReasonClusterCSIKubeletMigrationCompleted = "CSIKubeletMigrationSuccess"
 	ReasonClusterCCMMigrationInProgress       = "CSIKubeletMigrationInProgress"
+
+	ReasonAllMachineDeploymentsSecureBoot           = "AllMachineDeploymentsSecureBoot"
+	ReasonMachineDeploymentsWithoutSecureBoot       = "MachineDeploymentsWithoutSecureBoot"
+	ReasonSecureBootRolloutCompleted                = "RolloutCompleted"
+	ReasonSecureBootRolloutInProgress               = "RolloutInProgress"
+	ReasonSecureBootRolloutStalled                  = "RolloutStalled"
+	ReasonSecureBootRolloutWaitingForHealthyCluster = "WaitingForHealthyCluster"
 )
 
 var AllClusterConditionTypes = []ClusterConditionType{
@@ -1813,7 +1829,26 @@ type KubevirtCloudSpec struct {
 	SubnetName string `json:"subnetName,omitempty"`
 	// CSIDriverOperator configures the kubevirt csi driver operator.
 	CSIDriverOperator *KubeVirtCSIDriverOperator `json:"csiDriverOperator,omitempty"`
+	// Optional: MachineDeploymentSecureBoot, when set to Enabled, makes KKP switch every KubeVirt
+	// MachineDeployment in the kube-system namespace of the user cluster to bootMode UEFISecureBoot,
+	// all at once and only while the cluster is healthy. machine-controller then replaces the nodes
+	// of each MachineDeployment according to its rolling update strategy. Flatcar MachineDeployments
+	// are skipped, because Flatcar does not boot with Secure Boot on KubeVirt. New MachineDeployments
+	// that leave bootMode unset get UEFISecureBoot, and switching a MachineDeployment from
+	// UEFISecureBoot to another boot mode is rejected. Removing the setting switches no
+	// MachineDeployment back. The progress is reported in the SecureBootRolloutCompleted condition.
+	// +optional
+	MachineDeploymentSecureBoot KubeVirtMachineDeploymentSecureBoot `json:"machineDeploymentSecureBoot,omitempty"`
 }
+
+// KubeVirtMachineDeploymentSecureBoot turns on Secure Boot for all MachineDeployments of a KubeVirt cluster.
+// +kubebuilder:validation:Enum=Enabled
+type KubeVirtMachineDeploymentSecureBoot string
+
+const (
+	// KubeVirtMachineDeploymentSecureBootEnabled turns on Secure Boot for all MachineDeployments.
+	KubeVirtMachineDeploymentSecureBootEnabled KubeVirtMachineDeploymentSecureBoot = "Enabled"
+)
 
 // KubeVirtCSIDriverOperator contains the different configurations for the kubevirt csi driver operator in the user cluster.
 type KubeVirtCSIDriverOperator struct {

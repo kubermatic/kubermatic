@@ -242,7 +242,7 @@ func Add(
 	bldr.Watches(
 		&kubermaticv1.Seed{},
 		handler.EnqueueRequestsFromMapFunc(reconciler.enqueueAllClustersForSeed),
-		builder.WithPredicates(seedFlatcarUpdateOperatorPredicate()),
+		builder.WithPredicates(seedClusterSettingsPredicate()),
 	)
 	bldr.Watches(
 		&kubermaticv1.KubermaticConfiguration{},
@@ -403,7 +403,8 @@ func (r *Reconciler) enqueueAllClusters(ctx context.Context, _ ctrlruntimeclient
 	return requests
 }
 
-func seedFlatcarUpdateOperatorPredicate() predicate.Predicate {
+// seedClusterSettingsPredicate passes Seed updates that change settings the clusters must pick up right away.
+func seedClusterSettingsPredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc: func(event.CreateEvent) bool { return false },
 		UpdateFunc: func(e event.UpdateEvent) bool {
@@ -419,7 +420,9 @@ func seedFlatcarUpdateOperatorPredicate() predicate.Predicate {
 
 			for name, newDC := range newSeed.Spec.Datacenters {
 				oldDC, found := oldSeed.Spec.Datacenters[name]
-				if !found || !reflect.DeepEqual(oldDC.Spec.FlatcarUpdateOperator, newDC.Spec.FlatcarUpdateOperator) {
+				if !found ||
+					!reflect.DeepEqual(oldDC.Spec.FlatcarUpdateOperator, newDC.Spec.FlatcarUpdateOperator) ||
+					secureBootEnforcement(oldDC) != secureBootEnforcement(newDC) {
 					return true
 				}
 			}
@@ -429,6 +432,13 @@ func seedFlatcarUpdateOperatorPredicate() predicate.Predicate {
 		DeleteFunc:  func(event.DeleteEvent) bool { return false },
 		GenericFunc: func(event.GenericEvent) bool { return false },
 	}
+}
+
+func secureBootEnforcement(dc kubermaticv1.Datacenter) kubermaticv1.KubeVirtSecureBootEnforcement {
+	if dc.Spec.Kubevirt == nil {
+		return ""
+	}
+	return dc.Spec.Kubevirt.SecureBootEnforcement
 }
 
 func configFlatcarUpdateOperatorPredicate() predicate.Predicate {
