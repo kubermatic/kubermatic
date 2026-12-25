@@ -77,6 +77,10 @@ func (s *Server) Start(ctx context.Context) error {
 
 	registerServer(grpcServer, srv3)
 
+	// grpc does not watch ctx. xDS streams have no natural end, so there is
+	// nothing a GracefulStop could wait for
+	defer context.AfterFunc(ctx, grpcServer.Stop)()
+
 	s.Log.Infow("starting management service", "listen-address", s.ListenAddress)
 	if err = grpcServer.Serve(lis); err != nil {
 		return fmt.Errorf("envoy control plane server failed while start serving incoming connections: %w", err)
