@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package userclusterrbac tests that KKP restores its RBAC objects in a user cluster.
+// Package userclusterrbac tests what the roles of a KKP project can do with a user
+// cluster, and that KKP restores its RBAC objects in the user cluster.
 package userclusterrbac
 
 import (
@@ -36,8 +37,9 @@ import (
 )
 
 const (
-	restoreTimeout = 2 * time.Minute
-	cleanupTimeout = 30 * time.Second
+	// how long KKP can take to create or restore its RBAC objects.
+	reconcileTimeout = 2 * time.Minute
+	cleanupTimeout   = 30 * time.Second
 
 	// must not divide the timeouts evenly. otherwise the last attempt starts at
 	// the deadline, and its rate limiter error hides the useful last error.
@@ -155,7 +157,7 @@ func waitForBinding(ctx context.Context, client ctrlruntimeclient.Client, old *r
 }
 
 func waitFor(ctx context.Context, condition func(ctx context.Context) error) error {
-	return wait.PollImmediate(ctx, pollInterval, restoreTimeout, func(ctx context.Context) (transient error, terminal error) {
+	return wait.PollImmediate(ctx, pollInterval, reconcileTimeout, func(ctx context.Context) (transient error, terminal error) {
 		return condition(ctx), nil
 	})
 }

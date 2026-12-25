@@ -15,7 +15,8 @@
 # limitations under the License.
 
 ### This script sets up a local KKP installation in kind and then runs the
-### test that KKP restores its RBAC objects in a user cluster.
+### tests of the project roles for a user cluster, and the test that KKP restores
+### its RBAC objects in the user cluster.
 
 set -euo pipefail
 

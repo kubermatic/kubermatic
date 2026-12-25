@@ -134,7 +134,8 @@ the tests from this repository and run them against an installed KKP.
 - Create a package `pkg/test/e2e/<name>` with a function
   `Run(ctx context.Context, t e2etest.T, env e2etest.Env)`. Put it in a file that
   does not end in `_test.go` and has no build tag, so that other repositories can
-  import it.
+  import it. If more tests can use the same cluster, add more functions of this
+  kind to the package instead of a new package.
 - Split `Run` into steps with `e2etest.Step`. When a step fails, its name is in
   the failure message.
 - Get everything that `Run` needs from `env`. Do not read flags or environment
