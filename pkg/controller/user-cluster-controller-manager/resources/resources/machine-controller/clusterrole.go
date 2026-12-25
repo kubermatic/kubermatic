@@ -100,6 +100,12 @@ func ClusterRoleReconciler() reconciling.NamedClusterRoleReconcilerFactory {
 					Verbs:         []string{"approve"},
 				},
 				{
+					// Used to find the kube-apiserver address if the cluster-info ConfigMap is unavailable.
+					APIGroups: []string{"discovery.k8s.io"},
+					Resources: []string{"endpointslices"},
+					Verbs:     []string{"get", "list", "watch"},
+				},
+				{
 					APIGroups: []string{"storage.k8s.io"},
 					Resources: []string{"volumeattachments"},
 					Verbs:     []string{"list", "get", "watch"},
