@@ -121,4 +121,24 @@ This is a rough outline of what a contributor's workflow looks like:
 - Make sure the tests pass, and add any new tests as appropriate.
 - Submit a pull request to the original repository.
 
+### Controller and Webhook Tests
+
+Write new tests for controllers and webhooks with the package
+[`pkg/test/testenv`](pkg/test/testenv). It starts a real kube-apiserver and etcd with all
+KKP CRDs installed. The fake client does not check objects against the CRD schema and does
+not call webhooks.
+
+- Name the file `*_integration_test.go` and start it with `//go:build integration`, or
+  with `//go:build ee && integration` for packages in `pkg/ee`.
+- Do not use fixed sleeps. Poll for the expected state with a time limit.
+
+To run the tests of one package locally:
+
+```bash
+export KUBEBUILDER_ASSETS="$(go run sigs.k8s.io/controller-runtime/tools/setup-envtest@release-0.25 use 1.37.0 -p path)"
+go test -tags integration,ee -race -v ./pkg/test/testenv
+```
+
+CI uses the kube-apiserver version set in `hack/run-integration-tests.sh`.
+
 Thanks for your contributions!

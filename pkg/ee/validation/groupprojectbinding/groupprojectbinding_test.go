@@ -241,6 +241,42 @@ func TestValidateUpdate(t *testing.T) {
 			},
 			expectedError: nil,
 		},
+		{
+			name: "allowed update: unchanged group of an existing duplicate",
+			oldGroupProjectBinding: &kubermaticv1.GroupProjectBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "binding2",
+				},
+				Spec: kubermaticv1.GroupProjectBindingSpec{
+					Group:     "group1",
+					Role:      "role1",
+					ProjectID: "project1",
+				},
+			},
+			newGroupProjectBinding: &kubermaticv1.GroupProjectBinding{
+				ObjectMeta: metav1.ObjectMeta{
+					Name: "binding2",
+				},
+				Spec: kubermaticv1.GroupProjectBindingSpec{
+					Group:     "group1",
+					Role:      "role2",
+					ProjectID: "project1",
+				},
+			},
+			otherBindings: []ctrlruntimeclient.Object{
+				&kubermaticv1.GroupProjectBinding{
+					ObjectMeta: metav1.ObjectMeta{
+						Name: "binding1",
+					},
+					Spec: kubermaticv1.GroupProjectBindingSpec{
+						Group:     "group1",
+						Role:      "role1",
+						ProjectID: "project1",
+					},
+				},
+			},
+			expectedError: nil,
+		},
 	}
 
 	for _, tc := range testCases {

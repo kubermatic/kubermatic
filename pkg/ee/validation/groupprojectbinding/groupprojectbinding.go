@@ -79,6 +79,12 @@ func ValidateUpdate(ctx context.Context, oldGroupProjectBinding *kubermaticv1.Gr
 		}
 	}
 
+	// duplicates from before this check existed must stay editable. Otherwise their finalizers
+	// cannot be removed and their deletion never completes.
+	if oldGroupProjectBinding.Spec.Group == newGroupProjectBinding.Spec.Group {
+		return nil
+	}
+
 	duplicate, err := hasDuplicateGroupProjectBinding(ctx, client, newGroupProjectBinding, newGroupProjectBinding.Name)
 	if err != nil {
 		return err
