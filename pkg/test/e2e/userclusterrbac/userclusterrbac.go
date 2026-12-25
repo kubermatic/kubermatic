@@ -148,7 +148,7 @@ func waitForBinding(ctx context.Context, client ctrlruntimeclient.Client, old *r
 		if binding.ResourceVersion == old.ResourceVersion {
 			return errors.New("ClusterRoleBinding has not changed yet")
 		}
-		if !sameBinding(binding, old) {
+		if !equality.Semantic.DeepEqual(binding.RoleRef, old.RoleRef) || !equality.Semantic.DeepEqual(binding.Subjects, old.Subjects) {
 			return fmt.Errorf("ClusterRoleBinding binds %v to %v, expected %v to %v", binding.RoleRef, binding.Subjects, old.RoleRef, old.Subjects)
 		}
 
@@ -214,10 +214,6 @@ func restoreBinding(ctx context.Context, client ctrlruntimeclient.Client, origin
 	binding := original.DeepCopy()
 	binding.ResourceVersion = ""
 	return true, client.Create(ctx, binding)
-}
-
-func sameBinding(a, b *rbacv1.ClusterRoleBinding) bool {
-	return equality.Semantic.DeepEqual(a.RoleRef, b.RoleRef) && equality.Semantic.DeepEqual(a.Subjects, b.Subjects)
 }
 
 func getRole(ctx context.Context, client ctrlruntimeclient.Client) (*rbacv1.ClusterRole, error) {

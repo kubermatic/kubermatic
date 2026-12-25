@@ -21,21 +21,16 @@ package userclusterrbac
 import (
 	"context"
 	"flag"
-	"fmt"
 	"testing"
 
 	"github.com/go-logr/zapr"
 	"go.uber.org/zap"
 
-	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/log"
 	"k8c.io/kubermatic/v2/pkg/test/e2e/e2etest"
 	"k8c.io/kubermatic/v2/pkg/test/e2e/jig"
 	"k8c.io/kubermatic/v2/pkg/test/e2e/utils"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/util/rand"
-	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlruntimelog "sigs.k8s.io/controller-runtime/pkg/log"
 )
 
@@ -79,7 +74,20 @@ func TestUserClusterRBAC(t *testing.T) {
 
 		projectGiven := testJig.ProjectJig.ProjectName() != ""
 
-		createSecondProject(ctx, t, seedClient)
+		if !projectGiven {
+			// RunSeedRoles needs a second project to check that projects are isolated.
+			// with the -project flag, this jig would return and delete the given project
+			secondProject := jig.NewProjectJig(seedClient, logger)
+			_, err := secondProject.Create(ctx, true)
+			t.Cleanup(func() {
+				if err := secondProject.Delete(ctx, false); err != nil {
+					t.Errorf("Failed to delete second project: %v", err)
+				}
+			})
+			if err != nil {
+				t.Fatalf("Failed to create second project: %v", err)
+			}
+		}
 
 		_, _, err := testJig.Setup(ctx, jig.WaitForNothing)
 		if projectGiven {
@@ -112,38 +120,4 @@ func TestUserClusterRBAC(t *testing.T) {
 	t.Run("user cluster roles", func(t *testing.T) { RunUserClusterRoles(ctx, t, env) })
 	t.Run("seed roles", func(t *testing.T) { RunSeedRoles(ctx, t, env) })
 	t.Run("restore", func(t *testing.T) { Run(ctx, t, env) })
-}
-
-// createSecondProject creates the project that RunSeedRoles needs to check that
-// projects are isolated. It does not use the project jig, because with the flag
-// -project the jig returns the given project, and would delete it in the end.
-func createSecondProject(ctx context.Context, t *testing.T, client ctrlruntimeclient.Client) {
-	t.Helper()
-
-	project := &kubermaticv1.Project{
-		ObjectMeta: metav1.ObjectMeta{Name: rand.String(10)},
-		Spec:       kubermaticv1.ProjectSpec{Name: "e2e second project"},
-	}
-	if err := client.Create(ctx, project); err != nil {
-		t.Fatalf("Failed to create second project: %v", err)
-	}
-	t.Cleanup(func() {
-		if err := client.Delete(ctx, project); err != nil {
-			t.Errorf("Failed to delete second project: %v", err)
-		}
-	})
-
-	err := waitFor(ctx, func(ctx context.Context) error {
-		if err := client.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(project), project); err != nil {
-			return err
-		}
-		if project.Status.Phase != kubermaticv1.ProjectActive {
-			return fmt.Errorf("project %s has the phase %q", project.Name, project.Status.Phase)
-		}
-
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("Second project did not become active: %v", err)
-	}
 }
