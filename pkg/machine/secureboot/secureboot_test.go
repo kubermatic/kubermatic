@@ -130,7 +130,7 @@ func TestValidateUpdate(t *testing.T) {
 		{
 			name: "enforce accepts the same content with other key order and whitespace", policy: enforce, old: md(unset),
 			new: func(m *clusterv1alpha1.MachineDeployment) {
-				m.Spec.Template.Spec.ProviderSpec.Value.Raw = reencode(t, unset)
+				m.Spec.Template.Spec.ProviderSpec.Value.Raw = changeEncoding(t, unset)
 			},
 		},
 		{
@@ -225,8 +225,8 @@ func TestValidateUpdate(t *testing.T) {
 	}
 }
 
-// reencode returns the same JSON content with sorted keys and indentation.
-func reencode(t *testing.T, value string) []byte {
+// changeEncoding returns the same JSON content with sorted keys and indentation.
+func changeEncoding(t *testing.T, value string) []byte {
 	t.Helper()
 	var decoded any
 	if err := json.Unmarshal([]byte(value), &decoded); err != nil {
