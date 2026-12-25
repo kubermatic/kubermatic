@@ -123,7 +123,8 @@ type PolicyTemplateSpec struct {
 
 	// PolicySpec is the policy spec of the Kyverno Policy we want to apply on the cluster.
 	//
-	// It must be the spec of a Kyverno ClusterPolicy (kyverno.io/v1), see the
+	// It must be the spec of a Kyverno ClusterPolicy (kyverno.io/v1). With namespacedPolicy set, KKP creates
+	// a namespaced Policy with the same spec. See the
 	// [Kyverno ClusterPolicy docs](https://release-1-19-0.kyverno.io/docs/policy-types/cluster-policy/overview/).
 	//
 	// For example, a simple policy spec could be defined as:
