@@ -23,23 +23,24 @@ import (
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/controller/util"
-	"k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/resources/address"
 )
 
 // syncAddress will set the all address relevant fields on the cluster.
 func (r *Reconciler) syncAddress(ctx context.Context, log *zap.SugaredLogger, cluster *kubermaticv1.Cluster, seed *kubermaticv1.Seed) error {
 	var err error
-	// TODO(mrIncompetent): The token should be moved out of Address. But maybe we rather implement another auth-handling? Like openid-connect?
-	if cluster.Status.Address.AdminToken == "" {
-		// Generate token according to https://kubernetes.io/docs/admin/bootstrap-tokens/#token-format
+	// The static admin token is no longer used: the apiserver does not use a token auth file anymore
+	// and the admin kubeconfig is based on a ServiceAccount token from the user cluster.
+	// Clear the field on existing clusters, so the old token does not linger in the Cluster status.
+	//nolint:staticcheck // clearing the deprecated field is intentional
+	if cluster.Status.Address.AdminToken != "" {
 		err = util.UpdateClusterStatus(ctx, r, cluster, func(c *kubermaticv1.Cluster) {
-			c.Status.Address.AdminToken = kubernetes.GenerateToken()
+			c.Status.Address.AdminToken = "" //nolint:staticcheck // clearing the deprecated field is intentional
 		})
 		if err != nil {
 			return err
 		}
-		log.Infow("Created admin token for cluster")
+		log.Info("Removed legacy admin token from cluster status")
 	}
 
 	b := address.NewModifiersBuilder(log)

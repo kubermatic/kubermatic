@@ -30,6 +30,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 func TestGetBaseKubeconfig(t *testing.T) {
@@ -132,5 +133,50 @@ func checkKubeConfigRegeneration(t *testing.T, orgs []string) {
 	}
 	assert.NotNil(t, secret2)
 	// kubeconfig should be unmodified
+	assert.Equal(t, string(secret.Data[KubeconfigSecretKey]), string(secret2.Data[KubeconfigSecretKey]))
+}
+
+func TestTokenKubeconfigReconciler(t *testing.T) {
+	ca, err := triple.NewCA("test-ca")
+	if err != nil {
+		t.Fatalf("Failed to generate test root ca: %v", err)
+	}
+
+	const (
+		server      = "https://cluster.example.com:6443"
+		clusterName = "abcd1234"
+		token       = "the-token"
+	)
+
+	name, reconcile := TokenKubeconfigReconciler(AdminKubeconfigSecretName, ca.Cert, server, clusterName, token)()
+	assert.Equal(t, AdminKubeconfigSecretName, name)
+
+	secret, err := reconcile(&corev1.Secret{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := clientcmd.Load(secret.Data[KubeconfigSecretKey])
+	if err != nil {
+		t.Fatalf("Failed to load kubeconfig: %v", err)
+	}
+
+	assert.Equal(t, clusterName, config.CurrentContext)
+	assert.Equal(t, server, config.Clusters[clusterName].Server)
+	assert.Equal(t, triple.EncodeCertPEM(ca.Cert), config.Clusters[clusterName].CertificateAuthorityData)
+
+	authInfo := config.AuthInfos[config.Contexts[clusterName].AuthInfo]
+	if authInfo == nil {
+		t.Fatal("Expected kubeconfig to contain an AuthInfo for the current context")
+	}
+	assert.Equal(t, token, authInfo.Token)
+	assert.Empty(t, authInfo.ClientCertificateData)
+	assert.Empty(t, authInfo.ClientKeyData)
+
+	// Reconciling again must result in the same kubeconfig.
+	secret2, err := reconcile(secret.DeepCopy())
+	if err != nil {
+		t.Fatal(err)
+	}
 	assert.Equal(t, string(secret.Data[KubeconfigSecretKey]), string(secret2.Data[KubeconfigSecretKey]))
 }

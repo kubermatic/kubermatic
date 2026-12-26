@@ -42,6 +42,7 @@ import (
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/gatekeeper"
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/konnectivity"
 	kubestatemetrics "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kube-state-metrics"
+	kubeconfigusers "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubeconfig-users"
 	kubernetesresources "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubernetes"
 	kubernetesdashboard "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubernetes-dashboard"
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubesystem"
@@ -169,7 +170,7 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 		return err
 	}
 
-	if err := r.reconcileCRDs(ctx, data); err != nil {
+	if err := r.reconcileCRDs(ctx); err != nil {
 		return err
 	}
 
@@ -214,6 +215,10 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 	}
 
 	if err := r.reconcileSecrets(ctx, data); err != nil {
+		return err
+	}
+
+	if err := r.reconcileSeedKubeconfigs(ctx, data); err != nil {
 		return err
 	}
 
@@ -341,6 +346,7 @@ func (r *reconciler) reconcileServiceAccounts(ctx context.Context, data reconcil
 		usersshkeys.ServiceAccountReconciler(),
 		coredns.ServiceAccountReconciler(),
 	}
+	creators = append(creators, kubeconfigusers.ServiceAccountReconcilers()...)
 
 	if r.nodeLocalDNSCache {
 		creators = append(creators, nodelocaldns.ServiceAccountReconciler())
@@ -582,6 +588,7 @@ func (r *reconciler) reconcileClusterRoleBindings(ctx context.Context, data reco
 		operatingsystemmanager.ClusterRoleBindingReconciler(),
 		operatingsystemmanager.WebhookClusterRoleBindingReconciler(),
 	}
+	creators = append(creators, kubeconfigusers.ClusterRoleBindingReconcilers()...)
 
 	if data.kubernetesDashboardEnabled {
 		creators = append(creators, kubernetesdashboard.ClusterRoleBindingReconciler())
@@ -609,7 +616,7 @@ func (r *reconciler) reconcileClusterRoleBindings(ctx context.Context, data reco
 	return nil
 }
 
-func (r *reconciler) reconcileCRDs(ctx context.Context, data reconcileData) error {
+func (r *reconciler) reconcileCRDs(ctx context.Context) error {
 	c, err := crd.CRDForObject(&appskubermaticv1.ApplicationInstallation{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appskubermaticv1.SchemeGroupVersion.String(),
@@ -902,7 +909,7 @@ func (r *reconciler) reconcileConfigMaps(ctx context.Context, data reconcileData
 }
 
 func (r *reconciler) reconcileSecrets(ctx context.Context, data reconcileData) error {
-	creators := []reconciling.NamedSecretReconcilerFactory{}
+	creators := kubeconfigusers.TokenSecretReconcilers()
 	if !r.isKonnectivityEnabled {
 		creators = append(creators, openvpn.ClientCertificate(data.openVPNCACert))
 	} else {
@@ -1095,7 +1102,6 @@ func (r *reconciler) reconcileNamespaces(ctx context.Context, data reconcileData
 	for _, creator := range creators {
 		namespace, _ := creator()
 		err := r.reconcileDefaultServiceAccount(ctx, namespace)
-
 		if err != nil {
 			return fmt.Errorf("failed to update default service account: %w", err)
 		}
@@ -1261,6 +1267,48 @@ type reconcileData struct {
 	kubernetesDashboardEnabled  bool
 }
 
+// reconcileSeedKubeconfigs writes the admin and viewer kubeconfigs, which users can download, into the
+// cluster namespace on the seed. They are based on the ServiceAccount tokens from the user cluster.
+// A kubeconfig is only written once the token controller has issued its token; the resulting
+// Secret update in the user cluster triggers another reconciliation.
+func (r *reconciler) reconcileSeedKubeconfigs(ctx context.Context, data reconcileData) error {
+	kubeconfigs := map[string]string{
+		resources.AdminKubeconfigSecretName:  resources.AdminKubeconfigTokenSecretName,
+		resources.ViewerKubeconfigSecretName: resources.ViewerKubeconfigTokenSecretName,
+	}
+
+	var creators []reconciling.NamedSecretReconcilerFactory
+	for kubeconfigSecretName, tokenSecretName := range kubeconfigs {
+		tokenSecret := &corev1.Secret{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: tokenSecretName}, tokenSecret); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("failed to get ServiceAccount token Secret %s: %w", tokenSecretName, err)
+		}
+
+		token := tokenSecret.Data[corev1.ServiceAccountTokenKey]
+		if len(token) == 0 {
+			r.log.Debugw("ServiceAccount token not yet issued, skipping kubeconfig", "secret", tokenSecretName)
+			continue
+		}
+
+		creators = append(creators, resources.TokenKubeconfigReconciler(
+			kubeconfigSecretName,
+			data.caCert.Cert,
+			data.cluster.Status.Address.URL,
+			data.cluster.Name,
+			string(token),
+		))
+	}
+
+	if err := reconciling.ReconcileSecrets(ctx, creators, r.namespace, r.seedClient); err != nil {
+		return fmt.Errorf("failed to reconcile kubeconfig Secrets in seed namespace %s: %w", r.namespace, err)
+	}
+
+	return nil
+}
+
 func (r *reconciler) ensureOPAIntegrationIsRemoved(ctx context.Context) error {
 	resources, err := gatekeeper.GetResourcesToRemoveOnDelete()
 	if err != nil {
@@ -1284,7 +1332,8 @@ func (r *reconciler) ensureOPAExperimentalMutationWebhookIsRemoved(ctx context.C
 	if err := r.Delete(ctx, &admissionregistrationv1.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: resources.GatekeeperMutatingWebhookConfigurationName,
-		}}); err != nil && !apierrors.IsNotFound(err) {
+		},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to remove Mutation Webhook: %w", err)
 	}
 	return nil

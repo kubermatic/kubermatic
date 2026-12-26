@@ -208,6 +208,12 @@ func (r *Reconciler) ensureResourcesAreDeployed(ctx context.Context, cluster *ku
 		return nil, err
 	}
 
+	// Remove the secrets that backed the static token file of the apiserver (--token-auth-file),
+	// which is no longer used.
+	if err := r.ensureLegacyTokenSecretsAreRemoved(ctx, data); err != nil {
+		return nil, err
+	}
+
 	// This code supports switching between OpenVPN and Konnectivity setup (in both directions).
 	// It can be removed one release after deprecating OpenVPN.
 	if cluster.Spec.ClusterNetwork.KonnectivityEnabled != nil && *cluster.Spec.ClusterNetwork.KonnectivityEnabled {
@@ -619,10 +625,6 @@ func (r *Reconciler) GetSecretReconcilers(ctx context.Context, data *resources.T
 		resources.GetInternalKubeconfigReconciler(namespace, resources.KubeStateMetricsKubeconfigSecretName, resources.KubeStateMetricsCertUsername, nil, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
 		resources.GetInternalKubeconfigReconciler(namespace, resources.InternalUserClusterAdminKubeconfigSecretName, resources.InternalUserClusterAdminKubeconfigCertUsername, []string{"system:masters"}, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
 		resources.GetInternalKubeconfigReconciler(namespace, resources.VMwareCloudDirectorCSIKubeconfigSecretName, resources.VMwareCloudDirectorCSICertUsername, nil, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
-		resources.AdminKubeconfigReconciler(data),
-		apiserver.TokenViewerReconciler(),
-		apiserver.TokenUsersReconciler(data),
-		resources.ViewerKubeconfigReconciler(data),
 
 		// OSM
 		resources.GetInternalKubeconfigReconciler(namespace, resources.OperatingSystemManagerWebhookKubeconfigSecretName, resources.OperatingSystemManagerWebhookCertUsername, nil, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
@@ -1374,6 +1376,22 @@ func (r *Reconciler) ensureCSIDriverResourcesAreRemoved(ctx context.Context, dat
 			return fmt.Errorf("failed to ensure CSI driver resources are removed/not present: %w", err)
 		}
 	}
+	return nil
+}
+
+func (r *Reconciler) ensureLegacyTokenSecretsAreRemoved(ctx context.Context, data *resources.TemplateData) error {
+	for _, name := range []string{resources.LegacyTokensSecretName, resources.LegacyViewerTokenSecretName} {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: data.Cluster().Status.NamespaceName,
+			},
+		}
+		if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to remove legacy token secret %q: %w", name, err)
+		}
+	}
+
 	return nil
 }
 
