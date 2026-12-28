@@ -19,10 +19,12 @@ package resources
 import (
 	"context"
 	"crypto/sha1"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -70,12 +72,23 @@ import (
 	"k8c.io/reconciler/pkg/reconciling"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
+	"k8s.io/utils/ptr"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const (
+	// kubeconfigTokenLifetime is the lifetime of the tokens in the admin and viewer kubeconfigs.
+	kubeconfigTokenLifetime = 365 * 24 * time.Hour
+	// kubeconfigTokenMinRemaining is the remaining lifetime below which these tokens are renewed, so that
+	// a freshly downloaded kubeconfig is always valid for at least this long.
+	kubeconfigTokenMinRemaining = kubeconfigTokenLifetime / 2
 )
 
 // Reconcile creates, updates, or deletes Kubernetes resources to match the desired state.
@@ -1284,80 +1297,100 @@ func (r *reconciler) reconcileKubeconfigUsers(ctx context.Context) error {
 		return fmt.Errorf("failed to reconcile kubeconfig ClusterRoleBindings: %w", err)
 	}
 
-	if err := reconciling.ReconcileSecrets(ctx, kubeconfigusers.TokenSecretReconcilers(), metav1.NamespaceSystem, r); err != nil {
-		return fmt.Errorf("failed to reconcile kubeconfig token Secrets: %w", err)
-	}
-
 	return r.reconcileSeedKubeconfigs(ctx, reconcileData{caCert: caCert, cluster: cluster})
 }
 
 // reconcileSeedKubeconfigs writes the admin and viewer kubeconfigs, which users can download, into the
-// cluster namespace on the seed. They are based on the ServiceAccount tokens from the user cluster.
-// A kubeconfig is only written once the token controller has issued a token for the current
-// ServiceAccount; the resulting Secret update in the user cluster triggers another reconciliation.
+// cluster namespace on the seed. A failure for one of them does not block the other.
 func (r *reconciler) reconcileSeedKubeconfigs(ctx context.Context, data reconcileData) error {
-	kubeconfigs := []struct {
-		secretName         string
-		serviceAccountName string
-		tokenSecretName    string
-	}{
-		{
-			secretName:         resources.AdminKubeconfigSecretName,
-			serviceAccountName: resources.AdminKubeconfigServiceAccountName,
-			tokenSecretName:    resources.AdminKubeconfigTokenSecretName,
-		},
-		{
-			secretName:         resources.ViewerKubeconfigSecretName,
-			serviceAccountName: resources.ViewerKubeconfigServiceAccountName,
-			tokenSecretName:    resources.ViewerKubeconfigTokenSecretName,
-		},
+	return errors.Join(
+		r.reconcileSeedKubeconfig(ctx, data, resources.AdminKubeconfigSecretName, resources.AdminKubeconfigServiceAccountName),
+		r.reconcileSeedKubeconfig(ctx, data, resources.ViewerKubeconfigSecretName, resources.ViewerKubeconfigServiceAccountName),
+	)
+}
+
+// reconcileSeedKubeconfig writes a kubeconfig that authenticates as the given ServiceAccount of the user
+// cluster. The token is stored only in the kubeconfig on the seed. It is kept as long as it is usable,
+// otherwise a new one is requested.
+func (r *reconciler) reconcileSeedKubeconfig(ctx context.Context, data reconcileData, secretName, serviceAccountName string) error {
+	sa := &corev1.ServiceAccount{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: serviceAccountName}, sa); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The ServiceAccount was just deleted, which triggers another reconciliation.
+			return nil
+		}
+		return fmt.Errorf("failed to get ServiceAccount %s: %w", serviceAccountName, err)
 	}
 
-	var creators []reconciling.NamedSecretReconcilerFactory
-	for _, kubeconfig := range kubeconfigs {
-		serviceAccount := &corev1.ServiceAccount{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: kubeconfig.serviceAccountName}, serviceAccount); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return fmt.Errorf("failed to get ServiceAccount %s: %w", kubeconfig.serviceAccountName, err)
-		}
-
-		tokenSecret := &corev1.Secret{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: kubeconfig.tokenSecretName}, tokenSecret); err != nil {
-			if apierrors.IsNotFound(err) {
-				continue
-			}
-			return fmt.Errorf("failed to get ServiceAccount token Secret %s: %w", kubeconfig.tokenSecretName, err)
-		}
-
-		token := tokenSecret.Data[corev1.ServiceAccountTokenKey]
-		if len(token) == 0 {
-			r.log.Debugw("ServiceAccount token not yet issued, skipping kubeconfig", "secret", kubeconfig.tokenSecretName)
-			continue
-		}
-
-		// After the ServiceAccount was deleted to revoke the kubeconfig, the Secret with the revoked
-		// token can still exist for a short time. Do not write that token into the kubeconfig.
-		if tokenSecret.Annotations[corev1.ServiceAccountUIDKey] != string(serviceAccount.UID) {
-			r.log.Debugw("Token belongs to a previous ServiceAccount, skipping kubeconfig", "secret", kubeconfig.tokenSecretName)
-			continue
-		}
-
-		creators = append(creators, resources.TokenKubeconfigReconciler(
-			kubeconfig.secretName,
-			data.caCert.Cert,
-			data.cluster.Status.Address.URL,
-			data.cluster.Name,
-			string(token),
-		))
+	secret := &corev1.Secret{}
+	if err := r.seedClient.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: secretName}, secret); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to get kubeconfig Secret %s: %w", secretName, err)
 	}
 
+	token, expiration, usable := resources.GetKubeconfigToken(secret)
+	if usable {
+		var err error
+		usable, err = r.isKubeconfigTokenUsable(ctx, sa, token, expiration)
+		if err != nil {
+			return fmt.Errorf("failed to review the token in kubeconfig Secret %s: %w", secretName, err)
+		}
+	}
+
+	if !usable {
+		var err error
+		token, expiration, err = r.requestKubeconfigToken(ctx, sa)
+		if err != nil {
+			return fmt.Errorf("failed to request a token for ServiceAccount %s: %w", serviceAccountName, err)
+		}
+		r.log.Infow("Issued new kubeconfig token", "secret", secretName, "expiration", expiration)
+	}
+
+	creators := []reconciling.NamedSecretReconcilerFactory{
+		resources.TokenKubeconfigReconciler(secretName, data.caCert.Cert, data.cluster.Status.Address.URL, data.cluster.Name, token, expiration),
+	}
 	if err := reconciling.ReconcileSecrets(ctx, creators, r.namespace, r.seedClient); err != nil {
 		return fmt.Errorf("failed to reconcile kubeconfig Secrets in seed namespace %s: %w", r.namespace, err)
 	}
 
 	return nil
+}
+
+// isKubeconfigTokenUsable returns whether the token is not about to expire, is accepted by the apiserver
+// and belongs to the given ServiceAccount.
+func (r *reconciler) isKubeconfigTokenUsable(ctx context.Context, sa *corev1.ServiceAccount, token string, expiration time.Time) (bool, error) {
+	if time.Until(expiration) < kubeconfigTokenMinRemaining {
+		return false, nil
+	}
+
+	// The apiserver rejects the token if, for example, the ServiceAccount issuer has changed.
+	review := &authenticationv1.TokenReview{
+		Spec: authenticationv1.TokenReviewSpec{Token: token},
+	}
+	if err := r.Create(ctx, review); err != nil {
+		return false, err
+	}
+
+	// The apiserver caches successful authentications for a few seconds, so it can still accept the token of
+	// a ServiceAccount that was deleted to revoke the kubeconfig. The UID tells the ServiceAccounts apart.
+	return review.Status.Authenticated &&
+		review.Status.User.Username == serviceaccount.MakeUsername(sa.Namespace, sa.Name) &&
+		review.Status.User.UID == string(sa.UID), nil
+}
+
+// requestKubeconfigToken issues a new token for the given ServiceAccount.
+func (r *reconciler) requestKubeconfigToken(ctx context.Context, sa *corev1.ServiceAccount) (string, time.Time, error) {
+	request := &authenticationv1.TokenRequest{
+		// With the UID, the request fails if the ServiceAccount has been recreated in the meantime.
+		ObjectMeta: metav1.ObjectMeta{UID: sa.UID},
+		Spec: authenticationv1.TokenRequestSpec{
+			ExpirationSeconds: ptr.To(int64(kubeconfigTokenLifetime / time.Second)),
+		},
+	}
+	if err := r.SubResource("token").Create(ctx, sa, request); err != nil {
+		return "", time.Time{}, err
+	}
+
+	return request.Status.Token, request.Status.ExpirationTimestamp.Time, nil
 }
 
 func (r *reconciler) ensureOPAIntegrationIsRemoved(ctx context.Context) error {

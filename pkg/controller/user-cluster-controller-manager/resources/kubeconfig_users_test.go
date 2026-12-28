@@ -19,8 +19,10 @@ package resources
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -29,10 +31,10 @@ import (
 	"k8c.io/kubermatic/v2/pkg/resources/certificates/triple"
 	"k8c.io/kubermatic/v2/pkg/test/fake"
 
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/util/keyutil"
@@ -43,192 +45,294 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
+// tokenAPI is a fake of the TokenRequest and TokenReview APIs. It accepts all tokens it has issued, even
+// if the ServiceAccount no longer exists, just like the token cache of the apiserver.
+type tokenAPI struct {
+	issued     map[string]authenticationv1.UserInfo
+	requestErr func(serviceAccountName string) error
+	reviewErr  error
+}
+
+func (a *tokenAPI) request(obj ctrlruntimeclient.Object, request *authenticationv1.TokenRequest) error {
+	if a.requestErr != nil {
+		if err := a.requestErr(obj.GetName()); err != nil {
+			return err
+		}
+	}
+	if request.UID != obj.GetUID() {
+		return fmt.Errorf("expected UID %q in TokenRequest, got %q", obj.GetUID(), request.UID)
+	}
+
+	if a.issued == nil {
+		a.issued = map[string]authenticationv1.UserInfo{}
+	}
+	token := fmt.Sprintf("%s-token-%d", obj.GetName(), len(a.issued))
+	a.issued[token] = authenticationv1.UserInfo{
+		Username: "system:serviceaccount:" + obj.GetNamespace() + ":" + obj.GetName(),
+		UID:      string(obj.GetUID()),
+	}
+	request.Status.Token = token
+	request.Status.ExpirationTimestamp = metav1.NewTime(time.Now().Add(time.Duration(*request.Spec.ExpirationSeconds) * time.Second))
+	return nil
+}
+
+func (a *tokenAPI) review(review *authenticationv1.TokenReview) error {
+	if a.reviewErr != nil {
+		return a.reviewErr
+	}
+	review.Status.User, review.Status.Authenticated = a.issued[review.Spec.Token]
+	return nil
+}
+
+// interceptorFuncs serves the token APIs. All other objects are created if create does not return an error.
+func (a *tokenAPI) interceptorFuncs(create func(ctrlruntimeclient.Object) error) interceptor.Funcs {
+	return interceptor.Funcs{
+		Create: func(ctx context.Context, client ctrlruntimeclient.WithWatch, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.CreateOption) error {
+			if review, ok := obj.(*authenticationv1.TokenReview); ok {
+				return a.review(review)
+			}
+			if err := create(obj); err != nil {
+				return err
+			}
+			return client.Create(ctx, obj, opts...)
+		},
+		SubResourceCreate: func(_ context.Context, _ ctrlruntimeclient.Client, subResource string, obj, body ctrlruntimeclient.Object, _ ...ctrlruntimeclient.SubResourceCreateOption) error {
+			request, ok := body.(*authenticationv1.TokenRequest)
+			if !ok || subResource != "token" {
+				return fmt.Errorf("unexpected subresource %q (%T)", subResource, body)
+			}
+			return a.request(obj, request)
+		},
+	}
+}
+
 func TestReconcileSeedKubeconfigs(t *testing.T) {
 	const (
 		seedNamespace = "cluster-abcd1234"
 		clusterURL    = "https://abcd1234.example.com:6443"
+		newClusterURL = "https://new.example.com:6443"
 	)
 
-	serviceAccount := func(name string, uid types.UID) *corev1.ServiceAccount {
-		return &corev1.ServiceAccount{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceSystem, UID: uid},
+	errAPI := errors.New("API is unavailable")
+	secretNames := []string{resources.AdminKubeconfigSecretName, resources.ViewerKubeconfigSecretName}
+
+	ca, err := triple.NewCA("test-ca")
+	if err != nil {
+		t.Fatalf("failed to generate CA: %v", err)
+	}
+
+	type env struct {
+		*reconciler
+		api  *tokenAPI
+		data reconcileData
+	}
+
+	createServiceAccounts := func(t *testing.T, e *env, uidSuffix string) {
+		t.Helper()
+		for _, name := range []string{resources.AdminKubeconfigServiceAccountName, resources.ViewerKubeconfigServiceAccountName} {
+			sa := &corev1.ServiceAccount{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceSystem, UID: types.UID(name + uidSuffix)}}
+			if err := e.Create(context.Background(), sa); err != nil {
+				t.Fatalf("failed to create ServiceAccount: %v", err)
+			}
+		}
+	}
+	deleteServiceAccounts := func(t *testing.T, e *env) {
+		t.Helper()
+		if err := e.DeleteAllOf(context.Background(), &corev1.ServiceAccount{}, ctrlruntimeclient.InNamespace(metav1.NamespaceSystem)); err != nil {
+			t.Fatalf("failed to delete ServiceAccounts: %v", err)
+		}
+	}
+	getSecret := func(t *testing.T, e *env, name string) *corev1.Secret {
+		t.Helper()
+		secret := &corev1.Secret{}
+		if err := e.seedClient.Get(context.Background(), types.NamespacedName{Namespace: seedNamespace, Name: name}, secret); err != nil {
+			t.Fatalf("failed to get Secret %s: %v", name, err)
+		}
+		return secret
+	}
+	setExpiration := func(value string) func(*testing.T, *env) {
+		return func(t *testing.T, e *env) {
+			t.Helper()
+			for _, name := range secretNames {
+				secret := getSecret(t, e, name)
+				secret.Annotations = nil
+				if value != "" {
+					secret.Annotations = map[string]string{resources.KubeconfigTokenExpirationAnnotation: value}
+				}
+				if err := e.seedClient.Update(context.Background(), secret); err != nil {
+					t.Fatalf("failed to update Secret %s: %v", name, err)
+				}
+			}
 		}
 	}
 
-	tokenSecret := func(name, serviceAccountName string, serviceAccountUID types.UID, token string) *corev1.Secret {
-		s := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        name,
-				Namespace:   metav1.NamespaceSystem,
-				Annotations: map[string]string{corev1.ServiceAccountNameKey: serviceAccountName},
+	// setup returns an environment in which both kubeconfigs have been issued.
+	setup := func(t *testing.T) *env {
+		t.Helper()
+		api := &tokenAPI{}
+		scheme := fake.NewScheme()
+		e := &env{
+			api: api,
+			reconciler: &reconciler{
+				Client: ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).
+					WithInterceptorFuncs(api.interceptorFuncs(func(ctrlruntimeclient.Object) error { return nil })).Build(),
+				seedClient: ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).Build(),
+				namespace:  seedNamespace,
+				log:        zap.NewNop().Sugar(),
 			},
-			Type: corev1.SecretTypeServiceAccountToken,
+			data: reconcileData{
+				caCert: ca,
+				cluster: &kubermaticv1.Cluster{
+					ObjectMeta: metav1.ObjectMeta{Name: "abcd1234"},
+					Status:     kubermaticv1.ClusterStatus{Address: kubermaticv1.ClusterAddress{URL: clusterURL}},
+				},
+			},
 		}
-		// The token controller sets the UID annotation together with the token.
-		if token != "" {
-			s.Annotations[corev1.ServiceAccountUIDKey] = string(serviceAccountUID)
-			s.Data = map[string][]byte{corev1.ServiceAccountTokenKey: []byte(token)}
+		createServiceAccounts(t, e, "-uid")
+		if err := e.reconcileSeedKubeconfigs(context.Background(), e.data); err != nil {
+			t.Fatalf("reconcileSeedKubeconfigs() error = %v", err)
 		}
-		return s
+		return e
 	}
-	adminTokenSecret := func(serviceAccountUID types.UID, token string) *corev1.Secret {
-		return tokenSecret(resources.AdminKubeconfigTokenSecretName, resources.AdminKubeconfigServiceAccountName, serviceAccountUID, token)
-	}
-	viewerTokenSecret := func(serviceAccountUID types.UID, token string) *corev1.Secret {
-		return tokenSecret(resources.ViewerKubeconfigTokenSecretName, resources.ViewerKubeconfigServiceAccountName, serviceAccountUID, token)
-	}
-
-	adminServiceAccount := serviceAccount(resources.AdminKubeconfigServiceAccountName, "admin-uid")
-	viewerServiceAccount := serviceAccount(resources.ViewerKubeconfigServiceAccountName, "viewer-uid")
 
 	testCases := []struct {
-		name         string
-		userObjects  []ctrlruntimeclient.Object
-		expectAdmin  string
-		expectViewer string
+		name string
+		// modify changes the environment after the kubeconfigs were issued.
+		modify          func(*testing.T, *env)
+		expectURL       string
+		expectErr       error
+		expectNewAdmin  bool
+		expectNewViewer bool
 	}{
 		{
-			name: "service accounts do not exist yet",
+			name:   "usable tokens are kept",
+			modify: func(*testing.T, *env) {},
 		},
 		{
-			name: "token secrets do not exist yet",
-			userObjects: []ctrlruntimeclient.Object{
-				adminServiceAccount,
-				viewerServiceAccount,
-			},
+			name:      "tokens are kept if the cluster URL changes",
+			modify:    func(_ *testing.T, e *env) { e.data.cluster.Status.Address.URL = newClusterURL },
+			expectURL: newClusterURL,
 		},
 		{
-			name: "tokens not yet issued",
-			userObjects: []ctrlruntimeclient.Object{
-				adminServiceAccount,
-				viewerServiceAccount,
-				adminTokenSecret(adminServiceAccount.UID, ""),
-				viewerTokenSecret(viewerServiceAccount.UID, ""),
-			},
+			name:   "tokens are kept outside of the renewal window",
+			modify: setExpiration(time.Now().Add(kubeconfigTokenMinRemaining + time.Hour).UTC().Format(time.RFC3339)),
 		},
 		{
-			name: "only admin token issued",
-			userObjects: []ctrlruntimeclient.Object{
-				adminServiceAccount,
-				viewerServiceAccount,
-				adminTokenSecret(adminServiceAccount.UID, "admin-token"),
-				viewerTokenSecret(viewerServiceAccount.UID, ""),
-			},
-			expectAdmin: "admin-token",
+			name:            "tokens are renewed before they expire",
+			modify:          setExpiration(time.Now().Add(kubeconfigTokenMinRemaining - time.Hour).UTC().Format(time.RFC3339)),
+			expectNewAdmin:  true,
+			expectNewViewer: true,
 		},
 		{
-			name: "both tokens issued",
-			userObjects: []ctrlruntimeclient.Object{
-				adminServiceAccount,
-				viewerServiceAccount,
-				adminTokenSecret(adminServiceAccount.UID, "admin-token"),
-				viewerTokenSecret(viewerServiceAccount.UID, "viewer-token"),
+			name:            "tokens without expiration are replaced, like the static tokens of old KKP versions",
+			modify:          setExpiration(""),
+			expectNewAdmin:  true,
+			expectNewViewer: true,
+		},
+		{
+			name:            "tokens with invalid expiration are replaced",
+			modify:          setExpiration("invalid"),
+			expectNewAdmin:  true,
+			expectNewViewer: true,
+		},
+		{
+			name: "tokens rejected by the apiserver are replaced",
+			modify: func(_ *testing.T, e *env) {
+				delete(e.api.issued, resources.AdminKubeconfigServiceAccountName+"-token-0")
 			},
-			expectAdmin:  "admin-token",
-			expectViewer: "viewer-token",
+			expectNewAdmin:  true,
+			expectNewViewer: false,
+		},
+		{
+			name: "tokens of recreated ServiceAccounts are replaced, even if still accepted",
+			modify: func(t *testing.T, e *env) {
+				deleteServiceAccounts(t, e)
+				createServiceAccounts(t, e, "-new-uid")
+			},
+			expectNewAdmin:  true,
+			expectNewViewer: true,
+		},
+		{
+			name:   "nothing is issued without ServiceAccounts",
+			modify: deleteServiceAccounts,
+		},
+		{
+			name:      "kubeconfigs are unchanged if the TokenReview fails",
+			modify:    func(_ *testing.T, e *env) { e.api.reviewErr = errAPI },
+			expectErr: errAPI,
+		},
+		{
+			name: "a failing TokenRequest for the admin does not block the viewer",
+			modify: func(t *testing.T, e *env) {
+				setExpiration("")(t, e)
+				e.api.requestErr = func(name string) error {
+					if name == resources.AdminKubeconfigServiceAccountName {
+						return errAPI
+					}
+					return nil
+				}
+			},
+			expectErr:       errAPI,
+			expectNewViewer: true,
 		},
 	}
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
+			e := setup(t)
+			adminToken := resources.AdminKubeconfigServiceAccountName + "-token-0"
+			viewerToken := resources.ViewerKubeconfigServiceAccountName + "-token-1"
+			assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, adminToken)
+			assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, viewerToken)
 
-			ca, err := triple.NewCA("test-ca")
-			if err != nil {
-				t.Fatalf("failed to generate CA: %v", err)
-			}
+			tc.modify(t, e)
 
-			scheme := runtime.NewScheme()
-			if err := corev1.AddToScheme(scheme); err != nil {
-				t.Fatalf("add core API to scheme: %v", err)
-			}
-
-			userClient := ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(tc.userObjects...).Build()
-			seedClient := ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).Build()
-
-			r := &reconciler{
-				Client:     userClient,
-				seedClient: seedClient,
-				namespace:  seedNamespace,
-				log:        zap.NewNop().Sugar(),
-			}
-			data := reconcileData{
-				caCert: ca,
-				cluster: &kubermaticv1.Cluster{
-					ObjectMeta: metav1.ObjectMeta{Name: "abcd1234"},
-					Status: kubermaticv1.ClusterStatus{
-						Address: kubermaticv1.ClusterAddress{URL: clusterURL},
-					},
-				},
-			}
-
-			if err := r.reconcileSeedKubeconfigs(ctx, data); err != nil {
-				t.Fatalf("reconcileSeedKubeconfigs() error = %v", err)
-			}
-
-			assertKubeconfigToken(t, seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, tc.expectAdmin)
-			assertKubeconfigToken(t, seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, tc.expectViewer)
-
-			if tc.expectAdmin == "" {
-				return
-			}
-
-			// Revoke both kubeconfigs by deleting the ServiceAccounts. As long as the old token Secrets
-			// still exist, the seed kubeconfigs must not be written with the revoked tokens. Remove the
-			// seed kubeconfigs first, so that any write is noticed.
-			reconcile := func() {
-				t.Helper()
-				if err := r.reconcileSeedKubeconfigs(ctx, data); err != nil {
-					t.Fatalf("reconcileSeedKubeconfigs() error = %v", err)
+			// The second reconciliation must not issue any more tokens.
+			var issued int
+			for i := range 2 {
+				if err := e.reconcileSeedKubeconfigs(ctx, e.data); !errors.Is(err, tc.expectErr) {
+					t.Fatalf("expected reconcileSeedKubeconfigs() to return %v, got %v", tc.expectErr, err)
+				}
+				if i == 0 {
+					issued = len(e.api.issued)
+				} else if len(e.api.issued) != issued {
+					t.Errorf("expected no new tokens in the second reconciliation, got %d", len(e.api.issued)-issued)
 				}
 			}
-			for _, name := range []string{resources.AdminKubeconfigSecretName, resources.ViewerKubeconfigSecretName} {
-				secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: seedNamespace}}
-				if err := ctrlruntimeclient.IgnoreNotFound(seedClient.Delete(ctx, secret)); err != nil {
-					t.Fatalf("failed to delete seed kubeconfig: %v", err)
-				}
-			}
-			assertNoKubeconfigs := func() {
-				t.Helper()
-				assertKubeconfigToken(t, seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, "")
-				assertKubeconfigToken(t, seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, "")
-			}
 
-			for _, sa := range []*corev1.ServiceAccount{adminServiceAccount, viewerServiceAccount} {
-				if err := userClient.Delete(ctx, sa.DeepCopy()); err != nil {
-					t.Fatalf("failed to delete ServiceAccount: %v", err)
-				}
+			url := clusterURL
+			if tc.expectURL != "" {
+				url = tc.expectURL
 			}
-			reconcile()
-			assertNoKubeconfigs()
-
-			// The ServiceAccounts are recreated with new UIDs, but the old token Secrets still exist.
-			for _, sa := range []*corev1.ServiceAccount{
-				serviceAccount(resources.AdminKubeconfigServiceAccountName, "new-admin-uid"),
-				serviceAccount(resources.ViewerKubeconfigServiceAccountName, "new-viewer-uid"),
+			for _, k := range []struct {
+				secretName, oldToken string
+				expectNew            bool
+			}{
+				{resources.AdminKubeconfigSecretName, adminToken, tc.expectNewAdmin},
+				{resources.ViewerKubeconfigSecretName, viewerToken, tc.expectNewViewer},
 			} {
-				if err := userClient.Create(ctx, sa); err != nil {
-					t.Fatalf("failed to recreate ServiceAccount: %v", err)
+				if !k.expectNew {
+					assertKubeconfigToken(t, e.seedClient, seedNamespace, k.secretName, url, k.oldToken)
+					continue
+				}
+				token, expiration, ok := resources.GetKubeconfigToken(getSecret(t, e, k.secretName))
+				if !ok || token == k.oldToken {
+					t.Errorf("expected a new token in Secret %s", k.secretName)
+				}
+				if remaining := time.Until(expiration); remaining < kubeconfigTokenLifetime-time.Hour {
+					t.Errorf("expected new token in Secret %s to be valid for %v, got %v", k.secretName, kubeconfigTokenLifetime, remaining)
 				}
 			}
-			reconcile()
-			assertNoKubeconfigs()
 
-			// The token Secrets are replaced and contain tokens for the new ServiceAccounts.
-			for _, secret := range []*corev1.Secret{
-				adminTokenSecret("new-admin-uid", "new-admin-token"),
-				viewerTokenSecret("new-viewer-uid", "new-viewer-token"),
-			} {
-				if err := userClient.Delete(ctx, secret.DeepCopy()); err != nil {
-					t.Fatalf("failed to delete old token Secret: %v", err)
-				}
-				if err := userClient.Create(ctx, secret); err != nil {
-					t.Fatalf("failed to create new token Secret: %v", err)
-				}
+			// The tokens must not be stored in the user cluster.
+			userSecrets := &corev1.SecretList{}
+			if err := e.List(ctx, userSecrets); err != nil {
+				t.Fatalf("failed to list Secrets: %v", err)
 			}
-			reconcile()
-			assertKubeconfigToken(t, seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, "new-admin-token")
-			assertKubeconfigToken(t, seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, "new-viewer-token")
+			if len(userSecrets.Items) != 0 {
+				t.Errorf("expected no Secrets in the user cluster, got %d", len(userSecrets.Items))
+			}
 		})
 	}
 }
@@ -244,6 +348,10 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 	errDenied := errors.New("denied by webhook")
 	bindingNames := []string{resources.AdminKubeconfigClusterRoleBindingName, resources.ViewerKubeconfigClusterRoleBindingName}
 
+	isKubeconfigServiceAccount := func(obj ctrlruntimeclient.Object) bool {
+		_, ok := obj.(*corev1.ServiceAccount)
+		return ok && (obj.GetName() == resources.AdminKubeconfigServiceAccountName || obj.GetName() == resources.ViewerKubeconfigServiceAccountName)
+	}
 	isKubeconfigBinding := func(obj ctrlruntimeclient.Object) bool {
 		_, ok := obj.(*rbacv1.ClusterRoleBinding)
 		return ok && (obj.GetName() == bindingNames[0] || obj.GetName() == bindingNames[1])
@@ -258,48 +366,16 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 		t.Fatalf("failed to encode CA key: %v", err)
 	}
 
-	// setup returns a reconciler for a user cluster in which the tokens have already been issued.
 	setup := func(t *testing.T, create func(ctrlruntimeclient.Object) error) *reconciler {
 		t.Helper()
-
-		var userObjects []ctrlruntimeclient.Object
-		for serviceAccountName, tokenSecretName := range map[string]string{
-			resources.AdminKubeconfigServiceAccountName:  resources.AdminKubeconfigTokenSecretName,
-			resources.ViewerKubeconfigServiceAccountName: resources.ViewerKubeconfigTokenSecretName,
-		} {
-			uid := serviceAccountName + "-uid"
-			userObjects = append(userObjects,
-				&corev1.ServiceAccount{
-					ObjectMeta: metav1.ObjectMeta{Name: serviceAccountName, Namespace: metav1.NamespaceSystem, UID: types.UID(uid)},
-				},
-				&corev1.Secret{
-					ObjectMeta: metav1.ObjectMeta{
-						Name:      tokenSecretName,
-						Namespace: metav1.NamespaceSystem,
-						Annotations: map[string]string{
-							corev1.ServiceAccountNameKey: serviceAccountName,
-							corev1.ServiceAccountUIDKey:  uid,
-						},
-					},
-					Type: corev1.SecretTypeServiceAccountToken,
-					Data: map[string][]byte{corev1.ServiceAccountTokenKey: []byte(serviceAccountName + "-token")},
-				},
-			)
-		}
 
 		scheme := fake.NewScheme()
 		if err := apiregistrationv1.AddToScheme(scheme); err != nil {
 			t.Fatalf("failed to add apiregistration API to scheme: %v", err)
 		}
 
-		userClient := ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(userObjects...).WithInterceptorFuncs(interceptor.Funcs{
-			Create: func(ctx context.Context, client ctrlruntimeclient.WithWatch, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.CreateOption) error {
-				if err := create(obj); err != nil {
-					return err
-				}
-				return client.Create(ctx, obj, opts...)
-			},
-		}).Build()
+		api := &tokenAPI{}
+		userClient := ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(api.interceptorFuncs(create)).Build()
 
 		seedClient := fake.NewClientBuilder().WithObjects(
 			&corev1.Secret{
@@ -337,7 +413,7 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 	t.Run("other resources are rejected", func(t *testing.T) {
 		ctx := context.Background()
 		r := setup(t, func(obj ctrlruntimeclient.Object) error {
-			if isKubeconfigBinding(obj) {
+			if isKubeconfigServiceAccount(obj) || isKubeconfigBinding(obj) {
 				return nil
 			}
 			return errDenied
@@ -355,14 +431,14 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 				t.Errorf("expected ClusterRoleBinding %s to exist: %v", name, err)
 			}
 		}
-		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, resources.AdminKubeconfigServiceAccountName+"-token")
-		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, resources.ViewerKubeconfigServiceAccountName+"-token")
+		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, resources.AdminKubeconfigServiceAccountName+"-token-0")
+		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, resources.ViewerKubeconfigServiceAccountName+"-token-1")
 	})
 
 	t.Run("kubeconfig resources are rejected", func(t *testing.T) {
 		errOther := errors.New("denied by another webhook")
 		r := setup(t, func(obj ctrlruntimeclient.Object) error {
-			if isKubeconfigBinding(obj) {
+			if isKubeconfigServiceAccount(obj) || isKubeconfigBinding(obj) {
 				return errDenied
 			}
 			return errOther
@@ -379,17 +455,11 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 	})
 }
 
-// assertKubeconfigToken checks that the kubeconfig Secret exists and uses the expected token,
-// or, if expectedToken is empty, that the Secret does not exist.
+// assertKubeconfigToken checks that the kubeconfig Secret exists and uses the expected token.
 func assertKubeconfigToken(t *testing.T, client ctrlruntimeclient.Client, namespace, name, server, expectedToken string) {
 	t.Helper()
 
 	key := types.NamespacedName{Namespace: namespace, Name: name}
-	if expectedToken == "" {
-		assertNotFound(t, client, key, &corev1.Secret{})
-		return
-	}
-
 	secret := &corev1.Secret{}
 	if err := client.Get(context.Background(), key, secret); err != nil {
 		t.Fatalf("expected Secret %s to exist: %v", key, err)

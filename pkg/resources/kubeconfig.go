@@ -19,6 +19,7 @@ package resources
 import (
 	"crypto/x509"
 	"fmt"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -41,7 +42,8 @@ const (
 
 // TokenKubeconfigReconciler returns a function to create/update a secret containing a kubeconfig
 // that authenticates using the given bearer token (e.g. a ServiceAccount token from the user cluster).
-func TokenKubeconfigReconciler(name string, caCert *x509.Certificate, server, clusterName, token string) reconciling.NamedSecretReconcilerFactory {
+// The expiration of the token is stored in an annotation, see GetKubeconfigToken.
+func TokenKubeconfigReconciler(name string, caCert *x509.Certificate, server, clusterName, token string, expiration time.Time) reconciling.NamedSecretReconcilerFactory {
 	return func() (string, reconciling.SecretReconciler) {
 		return name, func(se *corev1.Secret) (*corev1.Secret, error) {
 			if se.Data == nil {
@@ -62,9 +64,35 @@ func TokenKubeconfigReconciler(name string, caCert *x509.Certificate, server, cl
 
 			se.Data[KubeconfigSecretKey] = b
 
+			if se.Annotations == nil {
+				se.Annotations = map[string]string{}
+			}
+			se.Annotations[KubeconfigTokenExpirationAnnotation] = expiration.UTC().Format(time.RFC3339)
+
 			return se, nil
 		}
 	}
+}
+
+// GetKubeconfigToken returns the token and its expiration from a secret created by TokenKubeconfigReconciler.
+// It returns false if the secret does not contain a readable token and expiration.
+func GetKubeconfigToken(se *corev1.Secret) (token string, expiration time.Time, ok bool) {
+	expiration, err := time.Parse(time.RFC3339, se.Annotations[KubeconfigTokenExpirationAnnotation])
+	if err != nil {
+		return "", time.Time{}, false
+	}
+
+	config, err := clientcmd.Load(se.Data[KubeconfigSecretKey])
+	if err != nil {
+		return "", time.Time{}, false
+	}
+
+	authInfo := config.AuthInfos[kubeconfigDefaultAuthInfoKey]
+	if authInfo == nil || authInfo.Token == "" {
+		return "", time.Time{}, false
+	}
+
+	return authInfo.Token, expiration, true
 }
 
 type internalKubeconfigReconcilerData interface {

@@ -21,6 +21,7 @@ import (
 	"encoding/pem"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
@@ -147,8 +148,9 @@ func TestTokenKubeconfigReconciler(t *testing.T) {
 		clusterName = "abcd1234"
 		token       = "the-token"
 	)
+	expiration := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
 
-	name, reconcile := TokenKubeconfigReconciler(AdminKubeconfigSecretName, ca.Cert, server, clusterName, token)()
+	name, reconcile := TokenKubeconfigReconciler(AdminKubeconfigSecretName, ca.Cert, server, clusterName, token, expiration)()
 	assert.Equal(t, AdminKubeconfigSecretName, name)
 
 	secret, err := reconcile(&corev1.Secret{})
@@ -179,4 +181,25 @@ func TestTokenKubeconfigReconciler(t *testing.T) {
 		t.Fatal(err)
 	}
 	assert.Equal(t, string(secret.Data[KubeconfigSecretKey]), string(secret2.Data[KubeconfigSecretKey]))
+
+	assert.Equal(t, "2030-01-02T03:04:05Z", secret.Annotations[KubeconfigTokenExpirationAnnotation])
+
+	gotToken, gotExpiration, ok := GetKubeconfigToken(secret)
+	assert.True(t, ok)
+	assert.Equal(t, token, gotToken)
+	assert.Equal(t, expiration, gotExpiration)
+
+	for name, modify := range map[string]func(*corev1.Secret){
+		"missing expiration": func(s *corev1.Secret) { s.Annotations = nil },
+		"invalid expiration": func(s *corev1.Secret) { s.Annotations[KubeconfigTokenExpirationAnnotation] = "invalid" },
+		"missing kubeconfig": func(s *corev1.Secret) { s.Data = nil },
+		"invalid kubeconfig": func(s *corev1.Secret) { s.Data[KubeconfigSecretKey] = []byte("invalid") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			broken := secret.DeepCopy()
+			modify(broken)
+			_, _, ok := GetKubeconfigToken(broken)
+			assert.False(t, ok)
+		})
+	}
 }

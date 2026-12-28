@@ -15,12 +15,12 @@ limitations under the License.
 */
 
 // Package kubeconfigusers contains the user cluster resources backing the admin and viewer
-// kubeconfigs that users can download. Each kubeconfig is backed by a ServiceAccount token.
+// kubeconfigs that users can download. Each kubeconfig is backed by a ServiceAccount token, which is
+// requested using the TokenRequest API and stored only in the kubeconfig Secret on the seed.
 //
 // To revoke a kubeconfig, delete its ServiceAccount. The ServiceAccount is then recreated with a new
-// UID and a new token is issued automatically. Deleting only the token Secret does not revoke the
-// kubeconfig: the token is derived from the names and the ServiceAccount UID, so the recreated Secret
-// contains the identical token.
+// UID and a new token is issued automatically. Deleting only the kubeconfig Secret on the seed issues
+// a new token as well, but does not revoke the old one.
 package kubeconfigusers
 
 import (
@@ -77,35 +77,6 @@ func clusterRoleBindingReconciler(name, clusterRole, serviceAccount string) reco
 				},
 			}
 			return crb, nil
-		}
-	}
-}
-
-// TokenSecretReconcilers returns the ServiceAccount token Secrets for the admin and viewer kubeconfigs.
-// They must be reconciled in the kube-system namespace. The token itself is filled in by the
-// token controller of the kube-controller-manager.
-func TokenSecretReconcilers() []reconciling.NamedSecretReconcilerFactory {
-	return []reconciling.NamedSecretReconcilerFactory{
-		tokenSecretReconciler(resources.AdminKubeconfigTokenSecretName, resources.AdminKubeconfigServiceAccountName),
-		tokenSecretReconciler(resources.ViewerKubeconfigTokenSecretName, resources.ViewerKubeconfigServiceAccountName),
-	}
-}
-
-func tokenSecretReconciler(name, serviceAccount string) reconciling.NamedSecretReconcilerFactory {
-	return func() (string, reconciling.SecretReconciler) {
-		return name, func(s *corev1.Secret) (*corev1.Secret, error) {
-			// The type is immutable, so only set it when creating the Secret.
-			if s.Type == "" {
-				s.Type = corev1.SecretTypeServiceAccountToken
-			}
-
-			if s.Annotations == nil {
-				s.Annotations = map[string]string{}
-			}
-			s.Annotations[corev1.ServiceAccountNameKey] = serviceAccount
-
-			// Data is managed by the token controller and must not be touched.
-			return s, nil
 		}
 	}
 }
