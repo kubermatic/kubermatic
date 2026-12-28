@@ -174,7 +174,7 @@ spec:
       terminationGracePeriodSeconds: 3600
       containers:
         - name: velero
-          image: "quay.io/kubermatic-mirror/images/velero:v1.18.2"
+          image: "quay.io/kubermatic-mirror/images/velero:v1.18.5"
           imagePullPolicy: IfNotPresent
           ports:
             - name: http-monitoring
@@ -383,7 +383,7 @@ spec:
       automountServiceAccountToken: true
       containers:
         - name: velero
-          image: "quay.io/kubermatic-mirror/images/velero:v1.18.2"
+          image: "quay.io/kubermatic-mirror/images/velero:v1.18.5"
           imagePullPolicy: IfNotPresent
           command:
             - /velero
