@@ -139,7 +139,8 @@ func DeploymentReconciler(data kyverno.KyvernoData) reconciling.NamedDeploymentR
 					},
 					Args: []string{
 						"--kubeconfig=/etc/kubernetes/uc-admin-kubeconfig/kubeconfig",
-						"--serverIP=kyverno-svc." + namespace + ".svc.cluster.local.",
+						// a name the existing serving certificate already covers; Kyverno only renews it on expiry
+						fmt.Sprintf("--serverIP=%s.%s.svc", kyverno.KyvernoCleanupControllerServiceName, namespace),
 						fmt.Sprintf("--caSecretName=kyverno-cleanup-controller.%s.svc.kyverno-tls-ca", namespace),
 						fmt.Sprintf("--tlsSecretName=kyverno-cleanup-controller.%s.svc.kyverno-tls-pair", namespace),
 					},

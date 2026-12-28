@@ -439,10 +439,13 @@ func KyvernoWebhookAllowReconciler(c *kubermaticv1.Cluster) reconciling.NamedNet
 				},
 				Egress: []networkingv1.NetworkPolicyEgressRule{{
 					To: []networkingv1.NetworkPolicyPeer{{
+						// both controllers serve admission webhooks for the user cluster
 						PodSelector: &metav1.LabelSelector{
-							MatchLabels: map[string]string{
-								"app.kubernetes.io/component": "admission-controller",
-							},
+							MatchExpressions: []metav1.LabelSelectorRequirement{{
+								Key:      "app.kubernetes.io/component",
+								Operator: metav1.LabelSelectorOpIn,
+								Values:   []string{"admission-controller", "cleanup-controller"},
+							}},
 						},
 					}},
 				}},
