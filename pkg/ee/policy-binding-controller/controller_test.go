@@ -1167,3 +1167,65 @@ func TestReconcileAppliesOnlyTemplatesAllowedForTheProject(t *testing.T) {
 		})
 	}
 }
+
+func TestStaleClusterPolicyDeleteFailureReportsApplyFailed(t *testing.T) {
+	ctx := context.Background()
+	log := zap.NewNop().Sugar()
+
+	// The binding was changed from old-template, so the old-template ClusterPolicy is stale.
+	binding := genActivePolicyBindingWithFinalizer(testPolicyName, testClusterNamespace, testPolicyName)
+	template := genPolicyTemplate(testPolicyName, false)
+	cluster := genCluster(testClusterName, true)
+
+	scheme := fake.NewScheme()
+	if err := kyvernov1.Install(scheme); err != nil {
+		t.Fatalf("failed to add kyverno to scheme: %v", err)
+	}
+
+	seedClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(cluster, template, binding).
+		WithStatusSubresource(binding).
+		Build()
+	userClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(genClusterPolicy("old-template", testPolicyName)).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Delete: func(ctx context.Context, client ctrlruntimeclient.WithWatch, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.DeleteOption) error {
+				if _, ok := obj.(*kyvernov1.ClusterPolicy); ok && obj.GetName() == "old-template" {
+					return fmt.Errorf("delete failed")
+				}
+
+				return client.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	r := &reconciler{
+		seedClient: seedClient,
+		userClient: userClient,
+	}
+
+	if err := r.reconcile(ctx, log, binding, cluster); err == nil {
+		t.Fatal("expected stale ClusterPolicy delete error")
+	}
+
+	updatedBinding := &kubermaticv1.PolicyBinding{}
+	if err := seedClient.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(binding), updatedBinding); err != nil {
+		t.Fatalf("failed to get updated binding: %v", err)
+	}
+
+	for _, conditionType := range []kubermaticv1.PolicyBindingConditionType{
+		kubermaticv1.PolicyBindingConditionReady,
+		kubermaticv1.PolicyBindingConditionKyvernoPolicyApplied,
+	} {
+		condition := getCondition(updatedBinding, conditionType)
+		if condition == nil || condition.Status != metav1.ConditionFalse || condition.Reason != kubermaticv1.PolicyBindingReasonApplyFailed {
+			t.Fatalf("expected %s=False/%s, got %#v", conditionType, kubermaticv1.PolicyBindingReasonApplyFailed, condition)
+		}
+	}
+
+	if err := userClient.Get(ctx, ctrlruntimeclient.ObjectKey{Name: "old-template"}, &kyvernov1.ClusterPolicy{}); err != nil {
+		t.Fatalf("stale ClusterPolicy should still exist after the failed delete: %v", err)
+	}
+}
