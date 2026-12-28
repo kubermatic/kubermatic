@@ -405,15 +405,9 @@ func getApiserverFlags(
 	// explicitly enabled in the cluster object
 	var audiences []string
 
-	issuer := address.URL
-	if saConfig := cluster.Spec.ServiceAccount; saConfig != nil {
-		if saConfig.Issuer != "" {
-			issuer = saConfig.Issuer
-		}
-
-		if len(saConfig.APIAudiences) > 0 {
-			audiences = saConfig.APIAudiences
-		}
+	issuer := resources.GetServiceAccountIssuer(cluster)
+	if saConfig := cluster.Spec.ServiceAccount; saConfig != nil && len(saConfig.APIAudiences) > 0 {
+		audiences = saConfig.APIAudiences
 	}
 
 	if len(audiences) == 0 {

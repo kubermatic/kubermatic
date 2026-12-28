@@ -95,6 +95,16 @@ func GetKubeconfigToken(se *corev1.Secret) (token string, expiration time.Time, 
 	return authInfo.Token, expiration, true
 }
 
+// GetServiceAccountIssuer returns the issuer of the ServiceAccount tokens in the user cluster. The
+// apiserver only accepts tokens from this issuer.
+func GetServiceAccountIssuer(cluster *kubermaticv1.Cluster) string {
+	if saConfig := cluster.Spec.ServiceAccount; saConfig != nil && saConfig.Issuer != "" {
+		return saConfig.Issuer
+	}
+
+	return cluster.Status.Address.URL
+}
+
 type internalKubeconfigReconcilerData interface {
 	GetRootCA() (*triple.KeyPair, error)
 	Cluster() *kubermaticv1.Cluster

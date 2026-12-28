@@ -18,6 +18,7 @@ package resources
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"sync"
@@ -48,9 +49,17 @@ import (
 // tokenAPI is a fake of the TokenRequest and TokenReview APIs. It accepts all tokens it has issued, even
 // if the ServiceAccount no longer exists, just like the token cache of the apiserver.
 type tokenAPI struct {
+	// issuer is the issuer used by the apiserver pod that answers the requests.
+	issuer     string
 	issued     map[string]authenticationv1.UserInfo
 	requestErr func(serviceAccountName string) error
 	reviewErr  error
+}
+
+// fakeToken returns the n-th token issued by the tokenAPI. Only its payload is a valid part of a JWT.
+func fakeToken(serviceAccountName string, n int, issuer string) string {
+	payload := fmt.Sprintf(`{"iss":%q}`, issuer)
+	return fmt.Sprintf("%s-token-%d.%s.signature", serviceAccountName, n, base64.RawURLEncoding.EncodeToString([]byte(payload)))
 }
 
 func (a *tokenAPI) request(obj ctrlruntimeclient.Object, request *authenticationv1.TokenRequest) error {
@@ -66,7 +75,7 @@ func (a *tokenAPI) request(obj ctrlruntimeclient.Object, request *authentication
 	if a.issued == nil {
 		a.issued = map[string]authenticationv1.UserInfo{}
 	}
-	token := fmt.Sprintf("%s-token-%d", obj.GetName(), len(a.issued))
+	token := fakeToken(obj.GetName(), len(a.issued), a.issuer)
 	a.issued[token] = authenticationv1.UserInfo{
 		Username: "system:serviceaccount:" + obj.GetNamespace() + ":" + obj.GetName(),
 		UID:      string(obj.GetUID()),
@@ -111,6 +120,7 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 		seedNamespace = "cluster-abcd1234"
 		clusterURL    = "https://abcd1234.example.com:6443"
 		newClusterURL = "https://new.example.com:6443"
+		customIssuer  = "https://issuer.example.com"
 	)
 
 	errAPI := errors.New("API is unavailable")
@@ -167,9 +177,9 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 	}
 
 	// setup returns an environment in which both kubeconfigs have been issued.
-	setup := func(t *testing.T) *env {
+	setup := func(t *testing.T, issuer string) *env {
 		t.Helper()
-		api := &tokenAPI{}
+		api := &tokenAPI{issuer: clusterURL}
 		scheme := fake.NewScheme()
 		e := &env{
 			api: api,
@@ -188,6 +198,10 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 				},
 			},
 		}
+		if issuer != "" {
+			api.issuer = issuer
+			e.data.cluster.Spec.ServiceAccount = &kubermaticv1.ServiceAccountSettings{Issuer: issuer}
+		}
 		createServiceAccounts(t, e, "-uid")
 		if err := e.reconcileSeedKubeconfigs(context.Background(), e.data); err != nil {
 			t.Fatalf("reconcileSeedKubeconfigs() error = %v", err)
@@ -197,6 +211,8 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 
 	testCases := []struct {
 		name string
+		// issuer is the issuer configured in the Cluster, if any.
+		issuer string
 		// modify changes the environment after the kubeconfigs were issued.
 		modify          func(*testing.T, *env)
 		expectURL       string
@@ -209,9 +225,29 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 			modify: func(*testing.T, *env) {},
 		},
 		{
-			name:      "tokens are kept if the cluster URL changes",
+			name:      "tokens are kept if the cluster URL changes, but not the issuer",
+			issuer:    customIssuer,
 			modify:    func(_ *testing.T, e *env) { e.data.cluster.Status.Address.URL = newClusterURL },
 			expectURL: newClusterURL,
+		},
+		{
+			name: "tokens are replaced if the cluster URL is the issuer and changes",
+			modify: func(_ *testing.T, e *env) {
+				e.data.cluster.Status.Address.URL = newClusterURL
+				e.api.issuer = newClusterURL
+			},
+			expectURL:       newClusterURL,
+			expectNewAdmin:  true,
+			expectNewViewer: true,
+		},
+		{
+			name: "tokens of the previous issuer are replaced, even if still accepted",
+			modify: func(_ *testing.T, e *env) {
+				e.data.cluster.Spec.ServiceAccount = &kubermaticv1.ServiceAccountSettings{Issuer: customIssuer}
+				e.api.issuer = customIssuer
+			},
+			expectNewAdmin:  true,
+			expectNewViewer: true,
 		},
 		{
 			name:   "tokens are kept outside of the renewal window",
@@ -238,7 +274,7 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 		{
 			name: "tokens rejected by the apiserver are replaced",
 			modify: func(_ *testing.T, e *env) {
-				delete(e.api.issued, resources.AdminKubeconfigServiceAccountName+"-token-0")
+				delete(e.api.issued, fakeToken(resources.AdminKubeconfigServiceAccountName, 0, clusterURL))
 			},
 			expectNewAdmin:  true,
 			expectNewViewer: false,
@@ -280,9 +316,9 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := context.Background()
-			e := setup(t)
-			adminToken := resources.AdminKubeconfigServiceAccountName + "-token-0"
-			viewerToken := resources.ViewerKubeconfigServiceAccountName + "-token-1"
+			e := setup(t, tc.issuer)
+			adminToken := fakeToken(resources.AdminKubeconfigServiceAccountName, 0, e.api.issuer)
+			viewerToken := fakeToken(resources.ViewerKubeconfigServiceAccountName, 1, e.api.issuer)
 			assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, adminToken)
 			assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, viewerToken)
 
@@ -316,6 +352,7 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 					assertKubeconfigToken(t, e.seedClient, seedNamespace, k.secretName, url, k.oldToken)
 					continue
 				}
+				assertKubeconfigServer(t, e.seedClient, seedNamespace, k.secretName, url)
 				token, expiration, ok := resources.GetKubeconfigToken(getSecret(t, e, k.secretName))
 				if !ok || token == k.oldToken {
 					t.Errorf("expected a new token in Secret %s", k.secretName)
@@ -335,6 +372,28 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("tokens are replaced once the apiserver uses the new issuer", func(t *testing.T) {
+		ctx := context.Background()
+		e := setup(t, "")
+		e.data.cluster.Spec.ServiceAccount = &kubermaticv1.ServiceAccountSettings{Issuer: customIssuer}
+
+		// An old apiserver pod still accepts the old tokens and issues new ones using the old issuer.
+		if err := e.reconcileSeedKubeconfigs(ctx, e.data); err == nil {
+			t.Fatal("expected reconcileSeedKubeconfigs() to return an error during the apiserver rollout")
+		}
+		assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, fakeToken(resources.AdminKubeconfigServiceAccountName, 0, clusterURL))
+		assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, fakeToken(resources.ViewerKubeconfigServiceAccountName, 1, clusterURL))
+
+		// The apiserver has been rolled out.
+		e.api.issuer = customIssuer
+		issued := len(e.api.issued)
+		if err := e.reconcileSeedKubeconfigs(ctx, e.data); err != nil {
+			t.Fatalf("reconcileSeedKubeconfigs() error = %v", err)
+		}
+		assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, fakeToken(resources.AdminKubeconfigServiceAccountName, issued, customIssuer))
+		assertKubeconfigToken(t, e.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, fakeToken(resources.ViewerKubeconfigServiceAccountName, issued+1, customIssuer))
+	})
 }
 
 // TestReconcileKubeconfigUsersIsIndependent ensures that a failure to reconcile the kubeconfigs and a
@@ -374,7 +433,7 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 			t.Fatalf("failed to add apiregistration API to scheme: %v", err)
 		}
 
-		api := &tokenAPI{}
+		api := &tokenAPI{issuer: clusterURL}
 		userClient := ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(api.interceptorFuncs(create)).Build()
 
 		seedClient := fake.NewClientBuilder().WithObjects(
@@ -431,8 +490,8 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 				t.Errorf("expected ClusterRoleBinding %s to exist: %v", name, err)
 			}
 		}
-		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, resources.AdminKubeconfigServiceAccountName+"-token-0")
-		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, resources.ViewerKubeconfigServiceAccountName+"-token-1")
+		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, fakeToken(resources.AdminKubeconfigServiceAccountName, 0, clusterURL))
+		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, fakeToken(resources.ViewerKubeconfigServiceAccountName, 1, clusterURL))
 	})
 
 	t.Run("kubeconfig resources are rejected", func(t *testing.T) {
@@ -455,8 +514,18 @@ func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
 	})
 }
 
-// assertKubeconfigToken checks that the kubeconfig Secret exists and uses the expected token.
+// assertKubeconfigToken checks that the kubeconfig Secret exists and uses the expected server and token.
 func assertKubeconfigToken(t *testing.T, client ctrlruntimeclient.Client, namespace, name, server, expectedToken string) {
+	t.Helper()
+
+	if got := assertKubeconfigServer(t, client, namespace, name, server); got != expectedToken {
+		t.Errorf("expected token %q in Secret %s/%s, got %q", expectedToken, namespace, name, got)
+	}
+}
+
+// assertKubeconfigServer checks that the kubeconfig Secret exists and uses the expected server. It returns
+// the token.
+func assertKubeconfigServer(t *testing.T, client ctrlruntimeclient.Client, namespace, name, server string) string {
 	t.Helper()
 
 	key := types.NamespacedName{Namespace: namespace, Name: name}
@@ -477,7 +546,5 @@ func assertKubeconfigToken(t *testing.T, client ctrlruntimeclient.Client, namesp
 	if got := config.Clusters[kubeContext.Cluster].Server; got != server {
 		t.Errorf("expected server %q in Secret %s, got %q", server, key, got)
 	}
-	if got := config.AuthInfos[kubeContext.AuthInfo].Token; got != expectedToken {
-		t.Errorf("expected token %q in Secret %s, got %q", expectedToken, key, got)
-	}
+	return config.AuthInfos[kubeContext.AuthInfo].Token
 }

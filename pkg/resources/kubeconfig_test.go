@@ -203,3 +203,38 @@ func TestTokenKubeconfigReconciler(t *testing.T) {
 		})
 	}
 }
+
+func TestGetServiceAccountIssuer(t *testing.T) {
+	const clusterURL = "https://abcd1234.example.com:6443"
+
+	testCases := []struct {
+		name     string
+		settings *kubermaticv1.ServiceAccountSettings
+		expected string
+	}{
+		{
+			name:     "no ServiceAccount settings",
+			expected: clusterURL,
+		},
+		{
+			name:     "empty issuer",
+			settings: &kubermaticv1.ServiceAccountSettings{APIAudiences: []string{"audience"}},
+			expected: clusterURL,
+		},
+		{
+			name:     "explicit issuer",
+			settings: &kubermaticv1.ServiceAccountSettings{Issuer: "https://issuer.example.com"},
+			expected: "https://issuer.example.com",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &kubermaticv1.Cluster{
+				Spec:   kubermaticv1.ClusterSpec{ServiceAccount: tc.settings},
+				Status: kubermaticv1.ClusterStatus{Address: kubermaticv1.ClusterAddress{URL: clusterURL}},
+			}
+			assert.Equal(t, tc.expected, GetServiceAccountIssuer(cluster))
+		})
+	}
+}

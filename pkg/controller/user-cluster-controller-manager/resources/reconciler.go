@@ -19,6 +19,8 @@ package resources
 import (
 	"context"
 	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -1327,10 +1329,12 @@ func (r *reconciler) reconcileSeedKubeconfig(ctx context.Context, data reconcile
 		return fmt.Errorf("failed to get kubeconfig Secret %s: %w", secretName, err)
 	}
 
+	issuer := resources.GetServiceAccountIssuer(data.cluster)
+
 	token, expiration, usable := resources.GetKubeconfigToken(secret)
 	if usable {
 		var err error
-		usable, err = r.isKubeconfigTokenUsable(ctx, sa, token, expiration)
+		usable, err = r.isKubeconfigTokenUsable(ctx, sa, issuer, token, expiration)
 		if err != nil {
 			return fmt.Errorf("failed to review the token in kubeconfig Secret %s: %w", secretName, err)
 		}
@@ -1338,7 +1342,7 @@ func (r *reconciler) reconcileSeedKubeconfig(ctx context.Context, data reconcile
 
 	if !usable {
 		var err error
-		token, expiration, err = r.requestKubeconfigToken(ctx, sa)
+		token, expiration, err = r.requestKubeconfigToken(ctx, sa, issuer)
 		if err != nil {
 			return fmt.Errorf("failed to request a token for ServiceAccount %s: %w", serviceAccountName, err)
 		}
@@ -1355,14 +1359,20 @@ func (r *reconciler) reconcileSeedKubeconfig(ctx context.Context, data reconcile
 	return nil
 }
 
-// isKubeconfigTokenUsable returns whether the token is not about to expire, is accepted by the apiserver
-// and belongs to the given ServiceAccount.
-func (r *reconciler) isKubeconfigTokenUsable(ctx context.Context, sa *corev1.ServiceAccount, token string, expiration time.Time) (bool, error) {
+// isKubeconfigTokenUsable returns whether the token is not about to expire, was issued by the given issuer,
+// is accepted by the apiserver and belongs to the given ServiceAccount.
+func (r *reconciler) isKubeconfigTokenUsable(ctx context.Context, sa *corev1.ServiceAccount, issuer, token string, expiration time.Time) (bool, error) {
 	if time.Until(expiration) < kubeconfigTokenMinRemaining {
 		return false, nil
 	}
 
-	// The apiserver rejects the token if, for example, the ServiceAccount issuer has changed.
+	// After the issuer has changed, old apiserver pods still accept the token until they are replaced, so
+	// the TokenReview alone cannot detect this.
+	if tokenIssuer, err := getTokenIssuer(token); err != nil || tokenIssuer != issuer {
+		return false, nil //nolint:nilerr // an unreadable token is replaced
+	}
+
+	// The apiserver rejects the token if, for example, the ServiceAccount was recreated.
 	review := &authenticationv1.TokenReview{
 		Spec: authenticationv1.TokenReviewSpec{Token: token},
 	}
@@ -1377,8 +1387,10 @@ func (r *reconciler) isKubeconfigTokenUsable(ctx context.Context, sa *corev1.Ser
 		review.Status.User.UID == string(sa.UID), nil
 }
 
-// requestKubeconfigToken issues a new token for the given ServiceAccount.
-func (r *reconciler) requestKubeconfigToken(ctx context.Context, sa *corev1.ServiceAccount) (string, time.Time, error) {
+// requestKubeconfigToken issues a new token for the given ServiceAccount. It returns an error if the token
+// does not have the expected issuer, i.e. if it was issued by an apiserver pod that is yet to be replaced
+// after the issuer has changed. The reconciliation is then retried until the new apiserver is available.
+func (r *reconciler) requestKubeconfigToken(ctx context.Context, sa *corev1.ServiceAccount, issuer string) (string, time.Time, error) {
 	request := &authenticationv1.TokenRequest{
 		// With the UID, the request fails if the ServiceAccount has been recreated in the meantime.
 		ObjectMeta: metav1.ObjectMeta{UID: sa.UID},
@@ -1390,7 +1402,37 @@ func (r *reconciler) requestKubeconfigToken(ctx context.Context, sa *corev1.Serv
 		return "", time.Time{}, err
 	}
 
+	tokenIssuer, err := getTokenIssuer(request.Status.Token)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to determine token issuer: %w", err)
+	}
+	if tokenIssuer != issuer {
+		return "", time.Time{}, fmt.Errorf("apiserver still uses issuer %q, expected %q", tokenIssuer, issuer)
+	}
+
 	return request.Status.Token, request.Status.ExpirationTimestamp.Time, nil
+}
+
+// getTokenIssuer returns the issuer of a JWT without verifying the token.
+func getTokenIssuer(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", errors.New("token is not a JWT")
+	}
+
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("failed to decode token payload: %w", err)
+	}
+
+	claims := struct {
+		Issuer string `json:"iss"`
+	}{}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return "", fmt.Errorf("failed to parse token payload: %w", err)
+	}
+
+	return claims.Issuer, nil
 }
 
 func (r *reconciler) ensureOPAIntegrationIsRemoved(ctx context.Context) error {
