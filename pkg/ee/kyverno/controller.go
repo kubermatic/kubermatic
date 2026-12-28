@@ -429,8 +429,13 @@ func (r *reconciler) ensureSeedClusterNamespaceResources(ctx context.Context, cl
 		cleanupcontrollerresources.DeploymentReconciler(data),
 	}
 
-	err := reconciling.ReconcileDeployments(ctx, deploymentCreators, cluster.Status.NamespaceName, r.Client, modifier.RevisionHistoryLimit(10))
-	if err != nil {
+	modifiers := []reconciling.ObjectModifier{
+		modifier.RevisionHistoryLimit(10),
+		// the client certificate is embedded in the kubeconfig, so pods only pick up a renewed one after a restart
+		modifier.RelatedRevisionsLabels(ctx, r),
+	}
+
+	if err := reconciling.ReconcileDeployments(ctx, deploymentCreators, cluster.Status.NamespaceName, r.Client, modifiers...); err != nil {
 		return fmt.Errorf("failed to reconcile Deployments: %w", err)
 	}
 
