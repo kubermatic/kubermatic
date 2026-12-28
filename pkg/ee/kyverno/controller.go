@@ -45,7 +45,6 @@ import (
 	kuberneteshelper "k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/provider"
 	"k8c.io/kubermatic/v2/pkg/resources"
-	"k8c.io/kubermatic/v2/pkg/resources/certificates"
 	kkpreconciling "k8c.io/kubermatic/v2/pkg/resources/reconciling"
 	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 	"k8c.io/kubermatic/v2/pkg/util/kyverno"
@@ -410,12 +409,11 @@ func (r *reconciler) ensureSeedClusterNamespaceResources(ctx context.Context, cl
 
 	data := common.NewKyvernoData(ctx, cluster, r.Client, r.overwriteRegistry)
 	namespace := cluster.Status.NamespaceName
-	keyConfig := certificates.ClusterCertificateKeyConfigGetter(data)
 	secretCreators := []reconciling.NamedSecretReconcilerFactory{
 		resources.GetInternalKubeconfigReconciler(namespace, common.KyvernoAdmissionControllerKubeconfigSecretName,
-			serviceaccount.MakeUsername(namespace, common.KyvernoAdmissionControllerServiceAccountName), nil, data, r.log, keyConfig),
+			serviceaccount.MakeUsername(namespace, common.KyvernoAdmissionControllerServiceAccountName), nil, data, r.log),
 		resources.GetInternalKubeconfigReconciler(namespace, common.KyvernoBackgroundControllerKubeconfigSecretName,
-			serviceaccount.MakeUsername(namespace, common.KyvernoBackgroundControllerServiceAccountName), nil, data, r.log, keyConfig),
+			serviceaccount.MakeUsername(namespace, common.KyvernoBackgroundControllerServiceAccountName), nil, data, r.log),
 	}
 
 	if err := reconciling.ReconcileSecrets(ctx, secretCreators, namespace, r.Client); err != nil {
