@@ -18,6 +18,8 @@ package resources
 
 import (
 	"context"
+	"errors"
+	"sync"
 	"testing"
 
 	"go.uber.org/zap"
@@ -25,14 +27,20 @@ import (
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/resources"
 	"k8c.io/kubermatic/v2/pkg/resources/certificates/triple"
+	"k8c.io/kubermatic/v2/pkg/test/fake"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/clientcmd"
+	"k8s.io/client-go/util/keyutil"
+	apiregistrationv1 "k8s.io/kube-aggregator/pkg/apis/apiregistration/v1"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlruntimefakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
 func TestReconcileSeedKubeconfigs(t *testing.T) {
@@ -223,6 +231,152 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 			assertKubeconfigToken(t, seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, "new-viewer-token")
 		})
 	}
+}
+
+// TestReconcileKubeconfigUsersIsIndependent ensures that a failure to reconcile the kubeconfigs and a
+// failure to reconcile any other resource do not block each other.
+func TestReconcileKubeconfigUsersIsIndependent(t *testing.T) {
+	const (
+		seedNamespace = "cluster-abcd1234"
+		clusterURL    = "https://abcd1234.example.com:6443"
+	)
+
+	errDenied := errors.New("denied by webhook")
+	bindingNames := []string{resources.AdminKubeconfigClusterRoleBindingName, resources.ViewerKubeconfigClusterRoleBindingName}
+
+	isKubeconfigBinding := func(obj ctrlruntimeclient.Object) bool {
+		_, ok := obj.(*rbacv1.ClusterRoleBinding)
+		return ok && (obj.GetName() == bindingNames[0] || obj.GetName() == bindingNames[1])
+	}
+
+	ca, err := triple.NewCA("test-ca")
+	if err != nil {
+		t.Fatalf("failed to generate CA: %v", err)
+	}
+	caKey, err := keyutil.MarshalPrivateKeyToPEM(ca.Key)
+	if err != nil {
+		t.Fatalf("failed to encode CA key: %v", err)
+	}
+
+	// setup returns a reconciler for a user cluster in which the tokens have already been issued.
+	setup := func(t *testing.T, create func(ctrlruntimeclient.Object) error) *reconciler {
+		t.Helper()
+
+		var userObjects []ctrlruntimeclient.Object
+		for serviceAccountName, tokenSecretName := range map[string]string{
+			resources.AdminKubeconfigServiceAccountName:  resources.AdminKubeconfigTokenSecretName,
+			resources.ViewerKubeconfigServiceAccountName: resources.ViewerKubeconfigTokenSecretName,
+		} {
+			uid := serviceAccountName + "-uid"
+			userObjects = append(userObjects,
+				&corev1.ServiceAccount{
+					ObjectMeta: metav1.ObjectMeta{Name: serviceAccountName, Namespace: metav1.NamespaceSystem, UID: types.UID(uid)},
+				},
+				&corev1.Secret{
+					ObjectMeta: metav1.ObjectMeta{
+						Name:      tokenSecretName,
+						Namespace: metav1.NamespaceSystem,
+						Annotations: map[string]string{
+							corev1.ServiceAccountNameKey: serviceAccountName,
+							corev1.ServiceAccountUIDKey:  uid,
+						},
+					},
+					Type: corev1.SecretTypeServiceAccountToken,
+					Data: map[string][]byte{corev1.ServiceAccountTokenKey: []byte(serviceAccountName + "-token")},
+				},
+			)
+		}
+
+		scheme := fake.NewScheme()
+		if err := apiregistrationv1.AddToScheme(scheme); err != nil {
+			t.Fatalf("failed to add apiregistration API to scheme: %v", err)
+		}
+
+		userClient := ctrlruntimefakeclient.NewClientBuilder().WithScheme(scheme).WithObjects(userObjects...).WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, client ctrlruntimeclient.WithWatch, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.CreateOption) error {
+				if err := create(obj); err != nil {
+					return err
+				}
+				return client.Create(ctx, obj, opts...)
+			},
+		}).Build()
+
+		seedClient := fake.NewClientBuilder().WithObjects(
+			&corev1.Secret{
+				ObjectMeta: metav1.ObjectMeta{Name: resources.CASecretName, Namespace: seedNamespace},
+				Data: map[string][]byte{
+					resources.CACertSecretKey: triple.EncodeCertPEM(ca.Cert),
+					resources.CAKeySecretKey:  caKey,
+				},
+			},
+			&kubermaticv1.Cluster{
+				ObjectMeta: metav1.ObjectMeta{Name: "abcd1234"},
+				Spec: kubermaticv1.ClusterSpec{
+					ClusterNetwork: kubermaticv1.ClusterNetworkingConfig{
+						Services: kubermaticv1.NetworkRanges{CIDRBlocks: []string{"10.240.16.0/20"}},
+					},
+				},
+				Status: kubermaticv1.ClusterStatus{
+					NamespaceName: seedNamespace,
+					Address:       kubermaticv1.ClusterAddress{URL: clusterURL},
+				},
+			},
+		).Build()
+
+		return &reconciler{
+			Client:                userClient,
+			seedClient:            seedClient,
+			namespace:             seedNamespace,
+			isKonnectivityEnabled: true,
+			clusterIsPaused:       func(context.Context) (bool, error) { return false, nil },
+			rLock:                 &sync.Mutex{},
+			log:                   zap.NewNop().Sugar(),
+		}
+	}
+
+	t.Run("other resources are rejected", func(t *testing.T) {
+		ctx := context.Background()
+		r := setup(t, func(obj ctrlruntimeclient.Object) error {
+			if isKubeconfigBinding(obj) {
+				return nil
+			}
+			return errDenied
+		})
+
+		if _, err := r.Reconcile(ctx, reconcile.Request{}); !errors.Is(err, errDenied) {
+			t.Errorf("expected Reconcile() to return %q, got %v", errDenied, err)
+		}
+		if r.reconciledSuccessfullyOnce {
+			t.Error("expected the failed reconciliation not to be reported as successful")
+		}
+
+		for _, name := range bindingNames {
+			if err := r.Get(ctx, types.NamespacedName{Name: name}, &rbacv1.ClusterRoleBinding{}); err != nil {
+				t.Errorf("expected ClusterRoleBinding %s to exist: %v", name, err)
+			}
+		}
+		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, resources.AdminKubeconfigServiceAccountName+"-token")
+		assertKubeconfigToken(t, r.seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, resources.ViewerKubeconfigServiceAccountName+"-token")
+	})
+
+	t.Run("kubeconfig resources are rejected", func(t *testing.T) {
+		errOther := errors.New("denied by another webhook")
+		r := setup(t, func(obj ctrlruntimeclient.Object) error {
+			if isKubeconfigBinding(obj) {
+				return errDenied
+			}
+			return errOther
+		})
+
+		_, err := r.Reconcile(context.Background(), reconcile.Request{})
+		if !errors.Is(err, errDenied) {
+			t.Errorf("expected Reconcile() to return %q, got %v", errDenied, err)
+		}
+		// This error can only be returned if the other resources were still reconciled.
+		if !errors.Is(err, errOther) {
+			t.Errorf("expected Reconcile() to return %q, got %v", errOther, err)
+		}
+	})
 }
 
 // assertKubeconfigToken checks that the kubeconfig Secret exists and uses the expected token,

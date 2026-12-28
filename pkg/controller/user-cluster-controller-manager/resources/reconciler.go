@@ -218,10 +218,6 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 		return err
 	}
 
-	if err := r.reconcileSeedKubeconfigs(ctx, data); err != nil {
-		return err
-	}
-
 	if err := r.reconcileDaemonSet(ctx, data); err != nil {
 		return err
 	}
@@ -346,7 +342,6 @@ func (r *reconciler) reconcileServiceAccounts(ctx context.Context, data reconcil
 		usersshkeys.ServiceAccountReconciler(),
 		coredns.ServiceAccountReconciler(),
 	}
-	creators = append(creators, kubeconfigusers.ServiceAccountReconcilers()...)
 
 	if r.nodeLocalDNSCache {
 		creators = append(creators, nodelocaldns.ServiceAccountReconciler())
@@ -588,7 +583,6 @@ func (r *reconciler) reconcileClusterRoleBindings(ctx context.Context, data reco
 		operatingsystemmanager.ClusterRoleBindingReconciler(),
 		operatingsystemmanager.WebhookClusterRoleBindingReconciler(),
 	}
-	creators = append(creators, kubeconfigusers.ClusterRoleBindingReconcilers()...)
 
 	if data.kubernetesDashboardEnabled {
 		creators = append(creators, kubernetesdashboard.ClusterRoleBindingReconciler())
@@ -909,7 +903,7 @@ func (r *reconciler) reconcileConfigMaps(ctx context.Context, data reconcileData
 }
 
 func (r *reconciler) reconcileSecrets(ctx context.Context, data reconcileData) error {
-	creators := kubeconfigusers.TokenSecretReconcilers()
+	creators := []reconciling.NamedSecretReconcilerFactory{}
 	if !r.isKonnectivityEnabled {
 		creators = append(creators, openvpn.ClientCertificate(data.openVPNCACert))
 	} else {
@@ -1265,6 +1259,36 @@ type reconcileData struct {
 	k8sServiceEndpointPort      int32
 	reconcileK8sSvcEndpoints    bool
 	kubernetesDashboardEnabled  bool
+}
+
+// reconcileKubeconfigUsers reconciles the user cluster resources backing the admin and viewer kubeconfigs,
+// and the kubeconfigs themselves. It is separate from reconcile and only loads the data it needs, so that
+// unrelated failures (e.g. a broken webhook in the user cluster) do not prevent admins from getting the
+// kubeconfig they need to repair the cluster.
+func (r *reconciler) reconcileKubeconfigUsers(ctx context.Context) error {
+	caCert, err := r.caCert(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get caCert: %w", err)
+	}
+
+	cluster, err := r.getCluster(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve cluster: %w", err)
+	}
+
+	if err := reconciling.ReconcileServiceAccounts(ctx, kubeconfigusers.ServiceAccountReconcilers(), metav1.NamespaceSystem, r); err != nil {
+		return fmt.Errorf("failed to reconcile kubeconfig ServiceAccounts: %w", err)
+	}
+
+	if err := reconciling.ReconcileClusterRoleBindings(ctx, kubeconfigusers.ClusterRoleBindingReconcilers(), "", r); err != nil {
+		return fmt.Errorf("failed to reconcile kubeconfig ClusterRoleBindings: %w", err)
+	}
+
+	if err := reconciling.ReconcileSecrets(ctx, kubeconfigusers.TokenSecretReconcilers(), metav1.NamespaceSystem, r); err != nil {
+		return fmt.Errorf("failed to reconcile kubeconfig token Secrets: %w", err)
+	}
+
+	return r.reconcileSeedKubeconfigs(ctx, reconcileData{caCert: caCert, cluster: cluster})
 }
 
 // reconcileSeedKubeconfigs writes the admin and viewer kubeconfigs, which users can download, into the
