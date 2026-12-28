@@ -15,8 +15,12 @@ limitations under the License.
 */
 
 // Package kubeconfigusers contains the user cluster resources backing the admin and viewer
-// kubeconfigs that users can download. Each kubeconfig is backed by a ServiceAccount token,
-// so it can be revoked by deleting the token Secret; a new token is then issued automatically.
+// kubeconfigs that users can download. Each kubeconfig is backed by a ServiceAccount token.
+//
+// To revoke a kubeconfig, delete its ServiceAccount. The ServiceAccount is then recreated with a new
+// UID and a new token is issued automatically. Deleting only the token Secret does not revoke the
+// kubeconfig: the token is derived from the names and the ServiceAccount UID, so the recreated Secret
+// contains the identical token.
 package kubeconfigusers
 
 import (

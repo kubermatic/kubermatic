@@ -41,16 +41,37 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 		clusterURL    = "https://abcd1234.example.com:6443"
 	)
 
-	tokenSecret := func(name, token string) *corev1.Secret {
-		s := &corev1.Secret{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceSystem},
-			Type:       corev1.SecretTypeServiceAccountToken,
+	serviceAccount := func(name string, uid types.UID) *corev1.ServiceAccount {
+		return &corev1.ServiceAccount{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: metav1.NamespaceSystem, UID: uid},
 		}
+	}
+
+	tokenSecret := func(name, serviceAccountName string, serviceAccountUID types.UID, token string) *corev1.Secret {
+		s := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        name,
+				Namespace:   metav1.NamespaceSystem,
+				Annotations: map[string]string{corev1.ServiceAccountNameKey: serviceAccountName},
+			},
+			Type: corev1.SecretTypeServiceAccountToken,
+		}
+		// The token controller sets the UID annotation together with the token.
 		if token != "" {
+			s.Annotations[corev1.ServiceAccountUIDKey] = string(serviceAccountUID)
 			s.Data = map[string][]byte{corev1.ServiceAccountTokenKey: []byte(token)}
 		}
 		return s
 	}
+	adminTokenSecret := func(serviceAccountUID types.UID, token string) *corev1.Secret {
+		return tokenSecret(resources.AdminKubeconfigTokenSecretName, resources.AdminKubeconfigServiceAccountName, serviceAccountUID, token)
+	}
+	viewerTokenSecret := func(serviceAccountUID types.UID, token string) *corev1.Secret {
+		return tokenSecret(resources.ViewerKubeconfigTokenSecretName, resources.ViewerKubeconfigServiceAccountName, serviceAccountUID, token)
+	}
+
+	adminServiceAccount := serviceAccount(resources.AdminKubeconfigServiceAccountName, "admin-uid")
+	viewerServiceAccount := serviceAccount(resources.ViewerKubeconfigServiceAccountName, "viewer-uid")
 
 	testCases := []struct {
 		name         string
@@ -59,28 +80,41 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 		expectViewer string
 	}{
 		{
+			name: "service accounts do not exist yet",
+		},
+		{
 			name: "token secrets do not exist yet",
+			userObjects: []ctrlruntimeclient.Object{
+				adminServiceAccount,
+				viewerServiceAccount,
+			},
 		},
 		{
 			name: "tokens not yet issued",
 			userObjects: []ctrlruntimeclient.Object{
-				tokenSecret(resources.AdminKubeconfigTokenSecretName, ""),
-				tokenSecret(resources.ViewerKubeconfigTokenSecretName, ""),
+				adminServiceAccount,
+				viewerServiceAccount,
+				adminTokenSecret(adminServiceAccount.UID, ""),
+				viewerTokenSecret(viewerServiceAccount.UID, ""),
 			},
 		},
 		{
 			name: "only admin token issued",
 			userObjects: []ctrlruntimeclient.Object{
-				tokenSecret(resources.AdminKubeconfigTokenSecretName, "admin-token"),
-				tokenSecret(resources.ViewerKubeconfigTokenSecretName, ""),
+				adminServiceAccount,
+				viewerServiceAccount,
+				adminTokenSecret(adminServiceAccount.UID, "admin-token"),
+				viewerTokenSecret(viewerServiceAccount.UID, ""),
 			},
 			expectAdmin: "admin-token",
 		},
 		{
 			name: "both tokens issued",
 			userObjects: []ctrlruntimeclient.Object{
-				tokenSecret(resources.AdminKubeconfigTokenSecretName, "admin-token"),
-				tokenSecret(resources.ViewerKubeconfigTokenSecretName, "viewer-token"),
+				adminServiceAccount,
+				viewerServiceAccount,
+				adminTokenSecret(adminServiceAccount.UID, "admin-token"),
+				viewerTokenSecret(viewerServiceAccount.UID, "viewer-token"),
 			},
 			expectAdmin:  "admin-token",
 			expectViewer: "viewer-token",
@@ -131,20 +165,62 @@ func TestReconcileSeedKubeconfigs(t *testing.T) {
 				return
 			}
 
-			// Revoking the token (the token controller issues a new one) must update the kubeconfig.
-			secret := &corev1.Secret{}
-			if err := userClient.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: resources.AdminKubeconfigTokenSecretName}, secret); err != nil {
-				t.Fatalf("failed to get admin token secret: %v", err)
+			// Revoke both kubeconfigs by deleting the ServiceAccounts. As long as the old token Secrets
+			// still exist, the seed kubeconfigs must not be written with the revoked tokens. Remove the
+			// seed kubeconfigs first, so that any write is noticed.
+			reconcile := func() {
+				t.Helper()
+				if err := r.reconcileSeedKubeconfigs(ctx, data); err != nil {
+					t.Fatalf("reconcileSeedKubeconfigs() error = %v", err)
+				}
 			}
-			secret.Data[corev1.ServiceAccountTokenKey] = []byte("rotated-admin-token")
-			if err := userClient.Update(ctx, secret); err != nil {
-				t.Fatalf("failed to update admin token secret: %v", err)
+			for _, name := range []string{resources.AdminKubeconfigSecretName, resources.ViewerKubeconfigSecretName} {
+				secret := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: seedNamespace}}
+				if err := ctrlruntimeclient.IgnoreNotFound(seedClient.Delete(ctx, secret)); err != nil {
+					t.Fatalf("failed to delete seed kubeconfig: %v", err)
+				}
+			}
+			assertNoKubeconfigs := func() {
+				t.Helper()
+				assertKubeconfigToken(t, seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, "")
+				assertKubeconfigToken(t, seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, "")
 			}
 
-			if err := r.reconcileSeedKubeconfigs(ctx, data); err != nil {
-				t.Fatalf("second reconcileSeedKubeconfigs() error = %v", err)
+			for _, sa := range []*corev1.ServiceAccount{adminServiceAccount, viewerServiceAccount} {
+				if err := userClient.Delete(ctx, sa.DeepCopy()); err != nil {
+					t.Fatalf("failed to delete ServiceAccount: %v", err)
+				}
 			}
-			assertKubeconfigToken(t, seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, "rotated-admin-token")
+			reconcile()
+			assertNoKubeconfigs()
+
+			// The ServiceAccounts are recreated with new UIDs, but the old token Secrets still exist.
+			for _, sa := range []*corev1.ServiceAccount{
+				serviceAccount(resources.AdminKubeconfigServiceAccountName, "new-admin-uid"),
+				serviceAccount(resources.ViewerKubeconfigServiceAccountName, "new-viewer-uid"),
+			} {
+				if err := userClient.Create(ctx, sa); err != nil {
+					t.Fatalf("failed to recreate ServiceAccount: %v", err)
+				}
+			}
+			reconcile()
+			assertNoKubeconfigs()
+
+			// The token Secrets are replaced and contain tokens for the new ServiceAccounts.
+			for _, secret := range []*corev1.Secret{
+				adminTokenSecret("new-admin-uid", "new-admin-token"),
+				viewerTokenSecret("new-viewer-uid", "new-viewer-token"),
+			} {
+				if err := userClient.Delete(ctx, secret.DeepCopy()); err != nil {
+					t.Fatalf("failed to delete old token Secret: %v", err)
+				}
+				if err := userClient.Create(ctx, secret); err != nil {
+					t.Fatalf("failed to create new token Secret: %v", err)
+				}
+			}
+			reconcile()
+			assertKubeconfigToken(t, seedClient, seedNamespace, resources.AdminKubeconfigSecretName, clusterURL, "new-admin-token")
+			assertKubeconfigToken(t, seedClient, seedNamespace, resources.ViewerKubeconfigSecretName, clusterURL, "new-viewer-token")
 		})
 	}
 }

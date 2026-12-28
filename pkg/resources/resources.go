@@ -148,18 +148,20 @@ const (
 	// ViewerKubeconfigSecretName is the name for the secret containing the viewer kubeconfig.
 	ViewerKubeconfigSecretName = "viewer-kubeconfig"
 	// AdminKubeconfigServiceAccountName is the name of the ServiceAccount in the user cluster's kube-system
-	// namespace whose token is used for the admin kubeconfig.
+	// namespace whose token is used for the admin kubeconfig. Deleting it revokes the admin kubeconfig.
 	AdminKubeconfigServiceAccountName = "kubermatic-admin-kubeconfig"
 	// AdminKubeconfigTokenSecretName is the name of the ServiceAccount token secret in the user cluster's
-	// kube-system namespace for the admin kubeconfig. Deleting it revokes the admin kubeconfig.
+	// kube-system namespace for the admin kubeconfig. Deleting only this secret does not revoke the kubeconfig,
+	// because the recreated secret contains the identical token.
 	AdminKubeconfigTokenSecretName = "kubermatic-admin-kubeconfig-token"
 	// AdminKubeconfigClusterRoleBindingName is the name of the ClusterRoleBinding granting cluster-admin to the admin kubeconfig ServiceAccount.
 	AdminKubeconfigClusterRoleBindingName = "kubermatic:admin-kubeconfig"
 	// ViewerKubeconfigServiceAccountName is the name of the ServiceAccount in the user cluster's kube-system
-	// namespace whose token is used for the viewer kubeconfig.
+	// namespace whose token is used for the viewer kubeconfig. Deleting it revokes the viewer kubeconfig.
 	ViewerKubeconfigServiceAccountName = "kubermatic-viewer-kubeconfig"
 	// ViewerKubeconfigTokenSecretName is the name of the ServiceAccount token secret in the user cluster's
-	// kube-system namespace for the viewer kubeconfig. Deleting it revokes the viewer kubeconfig.
+	// kube-system namespace for the viewer kubeconfig. Deleting only this secret does not revoke the kubeconfig,
+	// because the recreated secret contains the identical token.
 	ViewerKubeconfigTokenSecretName = "kubermatic-viewer-kubeconfig-token"
 	// ViewerKubeconfigClusterRoleBindingName is the name of the ClusterRoleBinding granting read access to the viewer kubeconfig ServiceAccount.
 	ViewerKubeconfigClusterRoleBindingName = "kubermatic:viewer-kubeconfig"

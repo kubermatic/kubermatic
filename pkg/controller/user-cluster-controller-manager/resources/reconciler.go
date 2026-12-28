@@ -1269,32 +1269,59 @@ type reconcileData struct {
 
 // reconcileSeedKubeconfigs writes the admin and viewer kubeconfigs, which users can download, into the
 // cluster namespace on the seed. They are based on the ServiceAccount tokens from the user cluster.
-// A kubeconfig is only written once the token controller has issued its token; the resulting
-// Secret update in the user cluster triggers another reconciliation.
+// A kubeconfig is only written once the token controller has issued a token for the current
+// ServiceAccount; the resulting Secret update in the user cluster triggers another reconciliation.
 func (r *reconciler) reconcileSeedKubeconfigs(ctx context.Context, data reconcileData) error {
-	kubeconfigs := map[string]string{
-		resources.AdminKubeconfigSecretName:  resources.AdminKubeconfigTokenSecretName,
-		resources.ViewerKubeconfigSecretName: resources.ViewerKubeconfigTokenSecretName,
+	kubeconfigs := []struct {
+		secretName         string
+		serviceAccountName string
+		tokenSecretName    string
+	}{
+		{
+			secretName:         resources.AdminKubeconfigSecretName,
+			serviceAccountName: resources.AdminKubeconfigServiceAccountName,
+			tokenSecretName:    resources.AdminKubeconfigTokenSecretName,
+		},
+		{
+			secretName:         resources.ViewerKubeconfigSecretName,
+			serviceAccountName: resources.ViewerKubeconfigServiceAccountName,
+			tokenSecretName:    resources.ViewerKubeconfigTokenSecretName,
+		},
 	}
 
 	var creators []reconciling.NamedSecretReconcilerFactory
-	for kubeconfigSecretName, tokenSecretName := range kubeconfigs {
-		tokenSecret := &corev1.Secret{}
-		if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: tokenSecretName}, tokenSecret); err != nil {
+	for _, kubeconfig := range kubeconfigs {
+		serviceAccount := &corev1.ServiceAccount{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: kubeconfig.serviceAccountName}, serviceAccount); err != nil {
 			if apierrors.IsNotFound(err) {
 				continue
 			}
-			return fmt.Errorf("failed to get ServiceAccount token Secret %s: %w", tokenSecretName, err)
+			return fmt.Errorf("failed to get ServiceAccount %s: %w", kubeconfig.serviceAccountName, err)
+		}
+
+		tokenSecret := &corev1.Secret{}
+		if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: kubeconfig.tokenSecretName}, tokenSecret); err != nil {
+			if apierrors.IsNotFound(err) {
+				continue
+			}
+			return fmt.Errorf("failed to get ServiceAccount token Secret %s: %w", kubeconfig.tokenSecretName, err)
 		}
 
 		token := tokenSecret.Data[corev1.ServiceAccountTokenKey]
 		if len(token) == 0 {
-			r.log.Debugw("ServiceAccount token not yet issued, skipping kubeconfig", "secret", tokenSecretName)
+			r.log.Debugw("ServiceAccount token not yet issued, skipping kubeconfig", "secret", kubeconfig.tokenSecretName)
+			continue
+		}
+
+		// After the ServiceAccount was deleted to revoke the kubeconfig, the Secret with the revoked
+		// token can still exist for a short time. Do not write that token into the kubeconfig.
+		if tokenSecret.Annotations[corev1.ServiceAccountUIDKey] != string(serviceAccount.UID) {
+			r.log.Debugw("Token belongs to a previous ServiceAccount, skipping kubeconfig", "secret", kubeconfig.tokenSecretName)
 			continue
 		}
 
 		creators = append(creators, resources.TokenKubeconfigReconciler(
-			kubeconfigSecretName,
+			kubeconfig.secretName,
 			data.caCert.Cert,
 			data.cluster.Status.Address.URL,
 			data.cluster.Name,
