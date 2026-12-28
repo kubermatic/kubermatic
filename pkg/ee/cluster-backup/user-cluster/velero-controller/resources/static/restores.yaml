@@ -1,4 +1,4 @@
-# This file has been generated with Velero v1.17.1. Do not edit.
+# This file has been generated with Velero v1.18.5. Do not edit.
 
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -364,6 +364,33 @@ spec:
                   type: boolean
                 resourceModifier:
                   description: ResourceModifier specifies the reference to JSON resource patches that should be applied to resources before restoration.
+                  nullable: true
+                  properties:
+                    apiGroup:
+                      description: |-
+                        APIGroup is the group for the resource being referenced.
+                        If APIGroup is not specified, the specified Kind must be in the core API group.
+                        For any other third-party types, APIGroup is required.
+                      type: string
+                    kind:
+                      description: Kind is the type of resource being referenced
+                      type: string
+                    name:
+                      description: Name is the name of resource being referenced
+                      type: string
+                  required:
+                    - kind
+                    - name
+                  type: object
+                  x-kubernetes-map-type: atomic
+                resourcePolicy:
+                  description: |-
+                    ResourcePolicy specifies the reference to a ConfigMap containing resource
+                    filter policies for this restore. The ConfigMap can contain a
+                    namespacedFilterPolicies section that specifies per-namespace resource type
+                    filters, label selectors, and resource name patterns, and a
+                    clusterScopedFilterPolicy section for per-kind filtering of cluster-scoped
+                    resources. The ConfigMap format is the same as for BackupSpec.ResourcePolicy.
                   nullable: true
                   properties:
                     apiGroup:
