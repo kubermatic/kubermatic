@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/resources"
@@ -34,7 +35,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
@@ -562,6 +565,130 @@ func (k KCMDeploymentConfig) Create(td *resources.TemplateData) *appsv1.Deployme
 	}
 	d.Spec.Template, _ = apiserver.IsRunningWrapper(td, d.Spec.Template, sets.New(resources.ControllerManagerDeploymentName))
 	return &d
+}
+
+func TestEnsureLegacyTokenSecretsAreRemoved(t *testing.T) {
+	const namespace = "cluster-test"
+
+	// apiserverDeployment returns a completely rolled out Deployment, modified by the given function.
+	apiserverDeployment := func(modify func(*appsv1.Deployment)) *appsv1.Deployment {
+		replicas := int32(2)
+		d := &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       resources.ApiserverDeploymentName,
+				Namespace:  namespace,
+				Generation: 2,
+			},
+			Spec: appsv1.DeploymentSpec{Replicas: &replicas},
+			Status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2,
+				Replicas:           2,
+				UpdatedReplicas:    2,
+				ReadyReplicas:      2,
+				AvailableReplicas:  2,
+			},
+		}
+		if modify != nil {
+			modify(d)
+		}
+		return d
+	}
+
+	testCases := []struct {
+		name        string
+		deployment  *appsv1.Deployment
+		wantRemoved bool
+	}{
+		{
+			name: "apiserver does not exist",
+		},
+		{
+			name: "rolled out, but still mounts the tokens secret",
+			deployment: apiserverDeployment(func(d *appsv1.Deployment) {
+				d.Spec.Template.Spec.Volumes = []corev1.Volume{{
+					Name: resources.LegacyTokensSecretName,
+					VolumeSource: corev1.VolumeSource{
+						Secret: &corev1.SecretVolumeSource{SecretName: resources.LegacyTokensSecretName},
+					},
+				}}
+			}),
+		},
+		{
+			name: "new generation not observed yet",
+			deployment: apiserverDeployment(func(d *appsv1.Deployment) {
+				d.Status.ObservedGeneration = 1
+			}),
+		},
+		{
+			name: "old replicas still running",
+			deployment: apiserverDeployment(func(d *appsv1.Deployment) {
+				d.Status.Replicas = 3
+			}),
+		},
+		{
+			name: "updated replicas not available",
+			deployment: apiserverDeployment(func(d *appsv1.Deployment) {
+				d.Status.AvailableReplicas = 1
+			}),
+		},
+		{
+			name: "progress deadline exceeded",
+			deployment: apiserverDeployment(func(d *appsv1.Deployment) {
+				d.Status.Replicas = 3
+				d.Status.UpdatedReplicas = 1
+				d.Status.Conditions = []appsv1.DeploymentCondition{{
+					Type:   appsv1.DeploymentProgressing,
+					Status: corev1.ConditionFalse,
+					Reason: "ProgressDeadlineExceeded",
+				}}
+			}),
+		},
+		{
+			name:        "rollout complete",
+			deployment:  apiserverDeployment(nil),
+			wantRemoved: true,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			secretNames := []string{resources.LegacyTokensSecretName, resources.LegacyViewerTokenSecretName}
+
+			builder := fake.NewClientBuilder()
+			for _, name := range secretNames {
+				builder.WithObjects(&corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace}})
+			}
+			if tc.deployment != nil {
+				builder.WithObjects(tc.deployment)
+			}
+			client := builder.Build()
+
+			r := &Reconciler{Client: client, log: zap.NewNop().Sugar()}
+			data := resources.NewTemplateDataBuilder().
+				WithContext(ctx).
+				WithClient(client).
+				WithCluster(&kubermaticv1.Cluster{
+					ObjectMeta: metav1.ObjectMeta{Name: "test"},
+					Status:     kubermaticv1.ClusterStatus{NamespaceName: namespace},
+				}).
+				Build()
+
+			// Run twice, because already removed Secrets must not cause an error.
+			for range 2 {
+				require.NoError(t, r.ensureLegacyTokenSecretsAreRemoved(ctx, data))
+
+				for _, name := range secretNames {
+					err := client.Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &corev1.Secret{})
+					if tc.wantRemoved {
+						require.True(t, apierrors.IsNotFound(err), "expected Secret %s to be removed, got error: %v", name, err)
+					} else {
+						require.NoError(t, err, "expected Secret %s to be kept", name)
+					}
+				}
+			}
+		})
+	}
 }
 
 func TestResolveAuthenticationConfigurationYAML(t *testing.T) {

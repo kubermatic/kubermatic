@@ -209,7 +209,7 @@ func (r *Reconciler) ensureResourcesAreDeployed(ctx context.Context, cluster *ku
 	}
 
 	// Remove the secrets that backed the static token file of the apiserver (--token-auth-file),
-	// which is no longer used.
+	// which is no longer used. This waits until the apiserver has been rolled out without them.
 	if err := r.ensureLegacyTokenSecretsAreRemoved(ctx, data); err != nil {
 		return nil, err
 	}
@@ -1379,7 +1379,40 @@ func (r *Reconciler) ensureCSIDriverResourcesAreRemoved(ctx context.Context, dat
 	return nil
 }
 
+// ensureLegacyTokenSecretsAreRemoved removes the legacy token Secrets once the apiserver rollout is
+// complete. Until then, old apiserver pods can still be restarted and need to mount the tokens Secret.
+// An incomplete rollout is not an error; the next change to the Deployment triggers another reconciliation.
 func (r *Reconciler) ensureLegacyTokenSecretsAreRemoved(ctx context.Context, data *resources.TemplateData) error {
+	key := types.NamespacedName{
+		Name:      resources.ApiserverDeploymentName,
+		Namespace: data.Cluster().Status.NamespaceName,
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := r.Get(ctx, key, deployment); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to get apiserver Deployment: %w", err)
+	}
+
+	// The cache might still return the Deployment from before the update, which looks fully rolled out.
+	for _, volume := range deployment.Spec.Template.Spec.Volumes {
+		if volume.Secret != nil && volume.Secret.SecretName == resources.LegacyTokensSecretName {
+			return nil
+		}
+	}
+
+	complete, err := kuberneteshelper.IsDeploymentRolloutComplete(deployment, 0)
+	if err != nil {
+		// Do not return the error, a stuck rollout must not block the remaining reconciling.
+		r.log.Debugw("Apiserver rollout failed, keeping legacy token secrets", "cluster", data.Cluster().Name, zap.Error(err))
+		return nil
+	}
+	if !complete {
+		return nil
+	}
+
 	for _, name := range []string{resources.LegacyTokensSecretName, resources.LegacyViewerTokenSecretName} {
 		secret := &corev1.Secret{
 			ObjectMeta: metav1.ObjectMeta{
