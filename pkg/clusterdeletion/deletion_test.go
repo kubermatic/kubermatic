@@ -19,7 +19,10 @@ package clusterdeletion
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -33,6 +36,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/events"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -217,6 +221,20 @@ func getPV(name string, dynamicallyProvisioned bool, policy corev1.PersistentVol
 	return pv
 }
 
+// relatedRecorder records events like events.FakeRecorder, and appends the name of the related object,
+// so tests can check that an event points to the right object.
+type relatedRecorder struct {
+	events.FakeRecorder
+}
+
+func (r *relatedRecorder) Eventf(regarding runtime.Object, related runtime.Object, eventtype, reason, action, note string, args ...interface{}) {
+	msg := fmt.Sprintf(eventtype+" "+reason+" "+note, args...)
+	if obj, ok := related.(metav1.Object); ok {
+		msg += " related=" + obj.GetName()
+	}
+	r.Events <- msg
+}
+
 func TestCleanupVolumesRetainedPVs(t *testing.T) {
 	testCases := []struct {
 		name              string
@@ -226,6 +244,8 @@ func TestCleanupVolumesRetainedPVs(t *testing.T) {
 		expectedPolicies    map[string]corev1.PersistentVolumeReclaimPolicy
 		expectedRequeue     bool
 		expectedDeletedPVCs bool
+		// expectedEvents lists substrings that must each appear in one of the recorded events.
+		expectedEvents []string
 	}{
 		{
 			name:              "retained PVs are left alone without the retained PV finalizer",
@@ -254,6 +274,14 @@ func TestCleanupVolumesRetainedPVs(t *testing.T) {
 				"static-retain":           corev1.PersistentVolumeReclaimRetain,
 			},
 			expectedRequeue: true,
+			// One event per PV, each with the PV as related object, so they are not merged into one.
+			expectedEvents: []string{
+				"Normal ClusterCleanup Changed reclaim policy of PersistentVolume dynamic-retain-bound from Retain to Delete. related=dynamic-retain-bound",
+				"Normal ClusterCleanup Changed reclaim policy of PersistentVolume dynamic-retain-released from Retain to Delete. related=dynamic-retain-released",
+				// The PVs KKP waits for are named, each in its own event.
+				"Normal ClusterCleanupWaiting Waiting for provisioner pd.csi.storage.gke.io to delete PersistentVolume dynamic-retain-bound (phase Bound). related=dynamic-retain-bound",
+				"Normal ClusterCleanupWaiting Waiting for provisioner pd.csi.storage.gke.io to delete PersistentVolume dynamic-delete (phase Bound). related=dynamic-delete",
+			},
 		},
 		{
 			name:              "already released retained PV without any PVC is switched to Delete",
@@ -279,6 +307,49 @@ func TestCleanupVolumesRetainedPVs(t *testing.T) {
 			expectedRequeue:     true,
 			expectedDeletedPVCs: true,
 		},
+		{
+			name:              "available retained PV is kept and does not block the deletion",
+			deleteRetainedPVs: true,
+			objects: []ctrlruntimeclient.Object{
+				getPV("dynamic-retain-available", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeAvailable),
+			},
+			expectedPolicies: map[string]corev1.PersistentVolumeReclaimPolicy{
+				"dynamic-retain-available": corev1.PersistentVolumeReclaimRetain,
+			},
+			expectedRequeue: false,
+			expectedEvents:  []string{"Warning RetainedVolumeKept PersistentVolume dynamic-retain-available is Available"},
+		},
+		{
+			name:              "available retained PV is kept while released ones are switched",
+			deleteRetainedPVs: true,
+			objects: []ctrlruntimeclient.Object{
+				getPV("dynamic-retain-available", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeAvailable),
+				getPV("dynamic-retain-released", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeReleased),
+			},
+			expectedPolicies: map[string]corev1.PersistentVolumeReclaimPolicy{
+				"dynamic-retain-available": corev1.PersistentVolumeReclaimRetain,
+				"dynamic-retain-released":  corev1.PersistentVolumeReclaimDelete,
+			},
+			expectedRequeue: true,
+			expectedEvents:  []string{"Warning RetainedVolumeKept PersistentVolume dynamic-retain-available is Available"},
+		},
+		{
+			name:              "retained PV that is already being deleted is kept and does not block the deletion",
+			deleteRetainedPVs: true,
+			objects: []ctrlruntimeclient.Object{
+				func() *corev1.PersistentVolume {
+					pv := getPV("dynamic-retain-terminating", true, corev1.PersistentVolumeReclaimRetain, corev1.VolumeBound)
+					pv.DeletionTimestamp = &metav1.Time{Time: time.Now()}
+					pv.Finalizers = []string{"kubernetes.io/pv-protection"}
+					return pv
+				}(),
+			},
+			expectedPolicies: map[string]corev1.PersistentVolumeReclaimPolicy{
+				"dynamic-retain-terminating": corev1.PersistentVolumeReclaimRetain,
+			},
+			expectedRequeue: false,
+			expectedEvents:  []string{"Warning RetainedVolumeKept PersistentVolume dynamic-retain-terminating was already being deleted"},
+		},
 	}
 
 	for _, tc := range testCases {
@@ -291,8 +362,9 @@ func TestCleanupVolumesRetainedPVs(t *testing.T) {
 				WithObjects(tc.objects...).
 				Build()
 
+			recorder := &relatedRecorder{FakeRecorder: events.FakeRecorder{Events: make(chan string, 100)}}
 			d := &Deletion{
-				recorder: &events.FakeRecorder{},
+				recorder: recorder,
 				userClusterClientGetter: func() (ctrlruntimeclient.Client, error) {
 					return userClusterClient, nil
 				},
@@ -327,6 +399,18 @@ func TestCleanupVolumesRetainedPVs(t *testing.T) {
 
 			if deleted := len(pvcs.Items) == 0; tc.expectedDeletedPVCs && !deleted {
 				t.Errorf("expected PVCs to be deleted, but %d remain", len(pvcs.Items))
+			}
+
+			close(recorder.Events)
+			var recorded []string
+			for event := range recorder.Events {
+				recorded = append(recorded, event)
+			}
+
+			for _, expected := range tc.expectedEvents {
+				if !slices.ContainsFunc(recorded, func(event string) bool { return strings.Contains(event, expected) }) {
+					t.Errorf("expected an event containing %q, got %v", expected, recorded)
+				}
 			}
 		})
 	}
