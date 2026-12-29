@@ -52,7 +52,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
-	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/tools/events"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -78,11 +77,7 @@ const (
 
 type reconciler struct {
 	seedClient ctrlruntimeclient.Client
-	// seedAPIReader reads the CBSL and its credentials without a cache. If the CBSL is missing, its name
-	// is not known when the cache is set up. The cache would then try to list all CBSLs, which RBAC forbids,
-	// and every read would block forever.
-	seedAPIReader ctrlruntimeclient.Reader
-	userClient    ctrlruntimeclient.Client
+	userClient ctrlruntimeclient.Client
 
 	recorder          events.EventRecorder
 	log               *zap.SugaredLogger
@@ -99,7 +94,6 @@ func Add(
 ) error {
 	reconciler := &reconciler{
 		seedClient:        seedMgr.GetClient(),
-		seedAPIReader:     seedMgr.GetAPIReader(),
 		userClient:        userMgr.GetClient(),
 		recorder:          seedMgr.GetEventRecorder(ControllerName),
 		log:               log,
@@ -152,12 +146,9 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		"",
 		cluster,
 		r.versions,
-		// updateCondition() sets the condition, because the wrapper cannot set a message
-		kubermaticv1.ClusterConditionNone,
+		kubermaticv1.ClusterConditionClusterBackupControllerReconcilingSuccess,
 		func() (*reconcile.Result, error) {
-			sourceErr, err := r.reconcile(ctx, cluster)
-
-			return nil, kerrors.NewAggregate([]error{sourceErr, err, r.updateCondition(ctx, cluster, sourceErr, err)})
+			return r.reconcile(ctx, cluster)
 		},
 	)
 
@@ -173,8 +164,7 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	return *result, err
 }
 
-// reconcile returns problems with the CBSL or its credentials separately from all other errors.
-func (r *reconciler) reconcile(ctx context.Context, cluster *kubermaticv1.Cluster) (sourceErr error, err error) {
+func (r *reconciler) reconcile(ctx context.Context, cluster *kubermaticv1.Cluster) (*reconcile.Result, error) {
 	log := r.log.With("cluster", cluster)
 	log.Debug("Reconciling")
 
@@ -186,49 +176,22 @@ func (r *reconciler) reconcile(ctx context.Context, cluster *kubermaticv1.Cluste
 	}
 
 	cbsl, credentials, sourceErr := r.getBackupSource(ctx, cluster)
-	if sourceErr != nil {
-		// Velero cannot start without credentials, but an installed Velero must still be updated.
-		installed, err := r.hasCredentials(ctx)
-		if err != nil || !installed {
-			return sourceErr, err
-		}
+	// an installed Velero must be updated even if its CBSL or credentials are missing
+	if _, installed := cluster.Labels[componentsInstalledLabel]; sourceErr != nil && !installed {
+		return nil, sourceErr
 	}
 
 	if err := r.ensureUserClusterResources(ctx, cluster, cbsl, credentials); err != nil {
-		return sourceErr, fmt.Errorf("failed to ensure user-cluster resources: %w", err)
+		return nil, fmt.Errorf("failed to ensure user-cluster resources: %w", err)
 	}
 
-	return sourceErr, nil
+	return nil, sourceErr
 }
 
-// updateCondition only puts sourceErr in the message. Its text is the same on each try, except for some
-// network errors. Other errors change more often, and every change of the Cluster immediately triggers
-// the next reconciliation.
-func (r *reconciler) updateCondition(ctx context.Context, cluster *kubermaticv1.Cluster, sourceErr, err error) error {
-	status := corev1.ConditionTrue
-	if sourceErr != nil || err != nil {
-		status = corev1.ConditionFalse
-	}
-
-	message := ""
-	if sourceErr != nil {
-		message = sourceErr.Error()
-	}
-
-	return ctrlruntimeclient.IgnoreNotFound(util.UpdateClusterStatus(ctx, r.seedClient, cluster, func(c *kubermaticv1.Cluster) {
-		util.SetClusterCondition(c, r.versions, kubermaticv1.ClusterConditionClusterBackupControllerReconcilingSuccess, status, "", message)
-	}))
-}
-
-// getBackupSource returns the CBSL and its credentials, or an error if one of them cannot be used.
 func (r *reconciler) getBackupSource(ctx context.Context, cluster *kubermaticv1.Cluster) (*kubermaticv1.ClusterBackupStorageLocation, *corev1.Secret, error) {
 	cbsl := &kubermaticv1.ClusterBackupStorageLocation{}
 	key := types.NamespacedName{Namespace: resources.KubermaticNamespace, Name: cluster.Spec.BackupConfig.BackupStorageLocation.Name}
-	if err := r.seedAPIReader.Get(ctx, key, cbsl); err != nil {
-		// the Role for this CBSL is only created once the CBSL exists
-		if apierrors.IsForbidden(err) {
-			return nil, nil, fmt.Errorf("ClusterBackupStorageLocation %v does not exist or access to it is not granted yet: %w", key, err)
-		}
+	if err := r.seedClient.Get(ctx, key, cbsl); err != nil {
 		return nil, nil, fmt.Errorf("failed to get ClusterBackupStorageLocation %v: %w", key, err)
 	}
 
@@ -242,7 +205,7 @@ func (r *reconciler) getBackupSource(ctx context.Context, cluster *kubermaticv1.
 
 	key.Name = cbsl.Spec.Credential.Name
 	credentials := &corev1.Secret{}
-	if err := r.seedAPIReader.Get(ctx, key, credentials); err != nil {
+	if err := r.seedClient.Get(ctx, key, credentials); err != nil {
 		return nil, nil, fmt.Errorf("failed to get backup destination credentials Secret %v: %w", key, err)
 	}
 
@@ -251,21 +214,6 @@ func (r *reconciler) getBackupSource(ctx context.Context, cluster *kubermaticv1.
 	}
 
 	return cbsl, credentials, nil
-}
-
-// hasCredentials checks if this controller already put credentials into the user cluster. The label on
-// the Cluster does not prove this, because it is set before anything is installed.
-func (r *reconciler) hasCredentials(ctx context.Context) (bool, error) {
-	secret := &corev1.Secret{}
-	key := types.NamespacedName{Namespace: resources.ClusterBackupNamespaceName, Name: userclusterresources.CloudCredentialsSecretName}
-	if err := r.userClient.Get(ctx, key, secret); err != nil {
-		if apierrors.IsNotFound(err) {
-			return false, nil
-		}
-		return false, fmt.Errorf("failed to get Velero cloud credentials: %w", err)
-	}
-
-	return isManagedBackupResource(secret), nil
 }
 
 func addManagedByLabel(create reconciling.ObjectReconciler) reconciling.ObjectReconciler {
@@ -283,8 +231,8 @@ func addManagedByLabel(create reconciling.ObjectReconciler) reconciling.ObjectRe
 	}
 }
 
-// ensureUserClusterResources installs or updates Velero. If cbsl and credentials are nil, the existing
-// credentials and BackupStorageLocation in the user cluster are not touched.
+// ensureUserClusterResources leaves the credentials and the BackupStorageLocation in the user cluster
+// as they are if cbsl and credentials are nil.
 func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *kubermaticv1.Cluster, cbsl *kubermaticv1.ClusterBackupStorageLocation, credentials *corev1.Secret) error {
 	// mark the cluster so we can clean it up when necessary
 	if _, ok := cluster.Labels[componentsInstalledLabel]; !ok {

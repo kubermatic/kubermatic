@@ -107,9 +107,13 @@ func (r *reconciler) reconcile(ctx context.Context, cluster *kubermaticv1.Cluste
 
 	cbsl := &kubermaticv1.ClusterBackupStorageLocation{}
 	key := types.NamespacedName{Namespace: resources.KubermaticNamespace, Name: cluster.Spec.BackupConfig.BackupStorageLocation.Name}
-	if err := r.seedClient.Get(ctx, key, cbsl); err != nil {
-		return fmt.Errorf("failed to get ClusterBackupStorageLocation %v: %w", key, err)
+	cbslErr := r.seedClient.Get(ctx, key, cbsl)
+	if ctrlruntimeclient.IgnoreNotFound(cbslErr) != nil {
+		return fmt.Errorf("failed to get ClusterBackupStorageLocation %v: %w", key, cbslErr)
 	}
+
+	// The user-cluster-controller-manager needs the Role even if the CBSL is missing, or its cache cannot sync.
+	cbsl.Name = key.Name
 
 	roleReconcilers := []reconciling.NamedRoleReconcilerFactory{
 		roleReconciler(cluster, cbsl),
@@ -123,6 +127,11 @@ func (r *reconciler) reconcile(ctx context.Context, cluster *kubermaticv1.Cluste
 	}
 	if err := reconciling.ReconcileRoleBindings(ctx, roleBindingReconcilers, kkpNamespace, r.seedClient); err != nil {
 		return fmt.Errorf("failed to reconcile RoleBindings: %w", err)
+	}
+
+	// try again until the CBSL exists, because the Role also needs the name of its Secret
+	if cbslErr != nil {
+		return fmt.Errorf("failed to get ClusterBackupStorageLocation %v: %w", key, cbslErr)
 	}
 
 	return nil
@@ -166,7 +175,7 @@ func roleBindingName(cluster *kubermaticv1.Cluster) string {
 func roleReconciler(cluster *kubermaticv1.Cluster, cbsl *kubermaticv1.ClusterBackupStorageLocation) reconciling.NamedRoleReconcilerFactory {
 	return func() (string, reconciling.RoleReconciler) {
 		return roleName(cluster), func(r *rbacv1.Role) (*rbacv1.Role, error) {
-			r.Rules = []rbacv1.PolicyRule{
+			rules := []rbacv1.PolicyRule{
 				{
 					APIGroups:     []string{kubermaticv1.GroupName},
 					Resources:     []string{"clusterbackupstoragelocations"},
@@ -178,13 +187,18 @@ func roleReconciler(cluster *kubermaticv1.Cluster, cbsl *kubermaticv1.ClusterBac
 			// This might be overly cautious. Most other places in the codebase require Credential
 			// not to be nil, but here we want to be more cautious.
 			if cred := cbsl.Spec.Credential; cred != nil {
-				r.Rules = append(r.Rules, rbacv1.PolicyRule{
+				rules = append(rules, rbacv1.PolicyRule{
 					APIGroups:     []string{""},
 					Resources:     []string{"secrets"},
 					ResourceNames: []string{cred.Name},
 					Verbs:         []string{"get", "list", "watch"},
 				})
+			} else if len(r.Rules) > 1 {
+				// Keep the old Secret, which is always the second rule. A running user-cluster-controller-manager
+				// can still have it in its flags.
+				rules = append(rules, r.Rules[1])
 			}
+			r.Rules = rules
 
 			return r, nil
 		}
