@@ -27,6 +27,7 @@ package groupprojectbinding_test
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ const (
 )
 
 // TestWebhookWithDuplicateBindings sends requests through the API server to the real webhook.
-// The two pairs of duplicates stand for bindings from before the webhook refused duplicates.
+// The pairs of duplicates stand for bindings from before the webhook refused duplicates.
 func TestWebhookWithDuplicateBindings(t *testing.T) {
 	ctx := t.Context()
 
@@ -79,8 +80,13 @@ func TestWebhookWithDuplicateBindings(t *testing.T) {
 		genBinding("one-1", "delete-one", testGroup),
 		genBinding("one-2", "delete-one", testGroup),
 	}
-	createWithoutWebhook(t, env.Client, webhookConfig, append(deleteBoth, deleteOne...)...)
-	waitForCache(t, cachedClient, append(deleteBoth, deleteOne...)...)
+	changeRole := []*kubermaticv1.GroupProjectBinding{
+		genBinding("role-1", "change-role", testGroup),
+		genBinding("role-2", "change-role", testGroup),
+	}
+	duplicates := slices.Concat(deleteBoth, deleteOne, changeRole)
+	createWithoutWebhook(t, env.Client, webhookConfig, duplicates...)
+	waitForCache(t, cachedClient, duplicates...)
 
 	t.Run("both duplicates can be deleted", func(t *testing.T) {
 		for _, binding := range deleteBoth {
@@ -125,6 +131,14 @@ func TestWebhookWithDuplicateBindings(t *testing.T) {
 		}
 		if kept.DeletionTimestamp != nil {
 			t.Fatal("the other binding is being deleted, too")
+		}
+	})
+
+	t.Run("changing the role of a duplicate is refused", func(t *testing.T) {
+		changed := changeRole[0]
+		changed.Spec.Role = "viewers"
+		if err := env.Client.Update(ctx, changed); !isDuplicateError(err, "change-role") {
+			t.Fatalf("expected the role change to be refused, got: %v", err)
 		}
 	})
 

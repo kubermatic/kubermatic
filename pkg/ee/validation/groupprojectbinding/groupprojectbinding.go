@@ -79,9 +79,9 @@ func ValidateUpdate(ctx context.Context, oldGroupProjectBinding *kubermaticv1.Gr
 		}
 	}
 
-	// duplicates from before this check existed must stay editable. Otherwise their finalizers
-	// cannot be removed and their deletion never completes.
-	if oldGroupProjectBinding.Spec.Group == newGroupProjectBinding.Spec.Group {
+	// duplicates from before this check existed still need metadata updates. Otherwise their
+	// finalizers cannot be removed and their deletion never completes.
+	if oldGroupProjectBinding.Spec == newGroupProjectBinding.Spec {
 		return nil
 	}
 
