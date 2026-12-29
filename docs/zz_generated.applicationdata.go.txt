@@ -1,6 +1,8 @@
 // TemplateData is the root context injected into each application values.
 type TemplateData struct {
-	Cluster ClusterData
+	// DatacenterName is the name of the datacenter the user cluster is created in.
+	DatacenterName string
+	Cluster        ClusterData
 }
 
 // ClusterData contains data related to the user cluster
