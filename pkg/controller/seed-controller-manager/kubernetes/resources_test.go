@@ -1212,8 +1212,10 @@ func TestClusterBackupFlagsWithMissingLocation(t *testing.T) {
 	cluster := &kubermaticv1.Cluster{}
 	cluster.Spec.Cloud = kubermaticv1.CloudSpec{DatacenterName: "dc", ProviderName: "aws", AWS: &kubermaticv1.AWSCloudSpec{}}
 	cluster.Spec.ExposeStrategy = kubermaticv1.ExposeStrategyTunneling
-	cluster.Spec.ClusterNetwork.KonnectivityEnabled = ptr.To(true)
-	cluster.Spec.ClusterNetwork.Services.CIDRBlocks = []string{"10.240.16.0/20"}
+	cluster.Spec.ClusterNetwork = kubermaticv1.ClusterNetworkingConfig{
+		KonnectivityEnabled: ptr.To(true),
+		Services:            kubermaticv1.NetworkRanges{CIDRBlocks: []string{"10.240.16.0/20"}},
+	}
 	cluster.Spec.BackupConfig = &kubermaticv1.BackupConfig{BackupStorageLocation: &corev1.LocalObjectReference{Name: "loc"}}
 
 	seed := &kubermaticv1.Seed{Spec: kubermaticv1.SeedSpec{Datacenters: map[string]kubermaticv1.Datacenter{"dc": {}}}}
