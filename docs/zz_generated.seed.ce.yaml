@@ -594,6 +594,13 @@ spec:
       # Options are "preferred" (default) and "required". Please note that
       # enforcing anti-affinity via "required" can mean that Pods are never scheduled.
       hostAntiAffinity: ""
+      # LoadBalancerService configures the LoadBalancer service that exposes the per-cluster nodeport-proxy-envoy.
+      loadBalancerService:
+        # Annotations are used to further tweak the LoadBalancer integration with the
+        # cloud provider. They are merged with the annotations configured in the Seed's
+        # `spec.nodeportProxy` and take precedence over them. Annotations that KKP manages
+        # itself (e.g. for source IP ranges) cannot be overridden.
+        annotations: null
       # Resources describes the requested and maximum allowed CPU/memory usage.
       resources:
         # Claims lists the names of resources, defined in spec.resourceClaims,

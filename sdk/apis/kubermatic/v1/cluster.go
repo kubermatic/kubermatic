@@ -1012,6 +1012,22 @@ const (
 	AntiAffinityTypeRequired  = "required"
 )
 
+// ClusterNodePortProxyEnvoySettings configures the per-cluster nodeport-proxy-envoy.
+type ClusterNodePortProxyEnvoySettings struct {
+	NodeportProxyComponent `json:",inline"`
+	// LoadBalancerService configures the LoadBalancer service that exposes the per-cluster nodeport-proxy-envoy.
+	LoadBalancerService ClusterEnvoyLoadBalancerService `json:"loadBalancerService,omitempty"`
+}
+
+// ClusterEnvoyLoadBalancerService configures the per-cluster front-loadbalancer service.
+type ClusterEnvoyLoadBalancerService struct {
+	// Annotations are used to further tweak the LoadBalancer integration with the
+	// cloud provider. They are merged with the annotations configured in the Seed's
+	// `spec.nodeportProxy` and take precedence over them. Annotations that KKP manages
+	// itself (e.g. for source IP ranges) cannot be overridden.
+	Annotations map[string]string `json:"annotations,omitempty"`
+}
+
 type ComponentSettings struct {
 	// Apiserver configures kube-apiserver settings.
 	Apiserver APIServerSettings `json:"apiserver,omitempty"`
@@ -1026,7 +1042,7 @@ type ComponentSettings struct {
 	// NodePortProxyEnvoy configures the per-cluster nodeport-proxy-envoy that is deployed if
 	// the `LoadBalancer` expose strategy is used. This is not effective if a different expose
 	// strategy is configured.
-	NodePortProxyEnvoy NodeportProxyComponent `json:"nodePortProxyEnvoy,omitempty"`
+	NodePortProxyEnvoy ClusterNodePortProxyEnvoySettings `json:"nodePortProxyEnvoy,omitempty"`
 	// KonnectivityProxy configures konnectivity-server and konnectivity-agent components.
 	KonnectivityProxy KonnectivityProxySettings `json:"konnectivityProxy,omitempty"`
 	// UserClusterController configures the KKP usercluster-controller deployed as part of the cluster control plane.

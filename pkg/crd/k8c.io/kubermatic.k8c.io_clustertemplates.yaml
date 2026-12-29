@@ -3176,6 +3176,19 @@ spec:
                             - preferred
                             - required
                           type: string
+                        loadBalancerService:
+                          description: LoadBalancerService configures the LoadBalancer service that exposes the per-cluster nodeport-proxy-envoy.
+                          properties:
+                            annotations:
+                              additionalProperties:
+                                type: string
+                              description: |-
+                                Annotations are used to further tweak the LoadBalancer integration with the
+                                cloud provider. They are merged with the annotations configured in the Seed's
+                                `spec.nodeportProxy` and take precedence over them. Annotations that KKP manages
+                                itself (e.g. for source IP ranges) cannot be overridden.
+                              type: object
+                          type: object
                         resources:
                           description: Resources describes the requested and maximum allowed CPU/memory usage.
                           properties:
