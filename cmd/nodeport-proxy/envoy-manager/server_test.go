@@ -79,9 +79,14 @@ func TestStartReturnsOnContextCancel(t *testing.T) {
 	}
 	defer conn.Close()
 
+	// WaitForReady blocks until the server is up, so without a timeout the
+	// test would hang if Start fails early
+	streamCtx, cancelStream := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancelStream()
+
 	// Envoy keeps its xDS streams open for as long as it runs, so the
-	// server must stop while a stream is still open
-	stream, err := clusterservice.NewClusterDiscoveryServiceClient(conn).StreamClusters(t.Context(), grpc.WaitForReady(true))
+	// server must stop while a client still has a stream open
+	stream, err := clusterservice.NewClusterDiscoveryServiceClient(conn).StreamClusters(streamCtx, grpc.WaitForReady(true))
 	if err != nil {
 		t.Fatalf("failed to open xDS stream: %v", err)
 	}
