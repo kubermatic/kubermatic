@@ -20,6 +20,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -462,6 +463,57 @@ func testImmutability(t *testing.T, validator *validator) {
 			t.Parallel()
 			_, err := validator.ValidateUpdate(context.Background(), tt.oldTemplate.DeepCopy(), tt.newTemplate.DeepCopy())
 			checkErrors(t, tt.name+" [Update]", err, tt.wantErrors, tt.errorPaths)
+		})
+	}
+}
+
+func TestAssertWarnings(t *testing.T) {
+	validator := NewValidator(fake.NewClientBuilder().Build())
+	match := map[string]interface{}{"any": []map[string]interface{}{{"resources": map[string]interface{}{"kinds": []string{"Pod"}}}}}
+	templateWithRules := func(validates ...map[string]interface{}) *kubermaticv1.PolicyTemplate {
+		rules := []map[string]interface{}{}
+		for i, validate := range validates {
+			rules = append(rules, map[string]interface{}{"name": fmt.Sprintf("rule-%d", i), "match": match, "validate": validate})
+		}
+		return createTestPolicyTemplate("assert", func(pt *kubermaticv1.PolicyTemplate) {
+			pt.Spec.PolicySpec = runtime.RawExtension{Raw: mustMarshalJSON(map[string]interface{}{"rules": rules})}
+		})
+	}
+	pattern := map[string]interface{}{"message": "name is required", "pattern": map[string]interface{}{"metadata": map[string]interface{}{"name": "?*"}}}
+	assert := map[string]interface{}{"message": "name is required", "assert": map[string]interface{}{"object": map[string]interface{}{"metadata": map[string]interface{}{"name": "x"}}}}
+
+	tests := []struct {
+		name     string
+		template *kubermaticv1.PolicyTemplate
+		wantPath string
+	}{
+		{name: "pattern gives no warning", template: templateWithRules(pattern)},
+		{name: "assert gives a warning for its rule", template: templateWithRules(pattern, assert), wantPath: "spec.policySpec.rules[1].validate.assert"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := admission.NewContextWithRequest(context.Background(), admission.Request{})
+			createWarnings, err := validator.ValidateCreate(ctx, tt.template)
+			if err != nil {
+				t.Fatalf("create: %v", err)
+			}
+			updateWarnings, err := validator.ValidateUpdate(ctx, tt.template, tt.template)
+			if err != nil {
+				t.Fatalf("update: %v", err)
+			}
+
+			for operation, warnings := range map[string]admission.Warnings{"create": createWarnings, "update": updateWarnings} {
+				if tt.wantPath == "" {
+					if len(warnings) != 0 {
+						t.Errorf("%s: expected no warnings, got %v", operation, warnings)
+					}
+					continue
+				}
+				if len(warnings) != 1 || !strings.HasPrefix(warnings[0], tt.wantPath+":") {
+					t.Errorf("%s: expected one warning for %s, got %v", operation, tt.wantPath, warnings)
+				}
+			}
 		})
 	}
 }

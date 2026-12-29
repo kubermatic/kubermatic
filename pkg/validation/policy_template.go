@@ -100,6 +100,25 @@ func ValidatePolicyTemplate(template *kubermaticv1.PolicyTemplate) field.ErrorLi
 	return allErrs
 }
 
+// PolicyTemplateWarnings returns warnings for settings that are accepted but have no effect in Kyverno.
+func PolicyTemplateWarnings(template *kubermaticv1.PolicyTemplate) []string {
+	var spec kyvernoapiv1.Spec
+	if err := json.Unmarshal(template.Spec.PolicySpec.Raw, &spec); err != nil {
+		// ValidatePolicyTemplate reports the malformed policySpec
+		return nil
+	}
+
+	var warnings []string
+	rulesPath := field.NewPath("spec", "policySpec", "rules")
+	for i, rule := range spec.Rules {
+		if rule.Validation != nil && rule.Validation.DeprecatedAssert != nil {
+			warnings = append(warnings, fmt.Sprintf("%s: has no effect since Kyverno v1.19, use pattern, anyPattern, deny, foreach or cel instead", rulesPath.Index(i).Child("validate", "assert")))
+		}
+	}
+
+	return warnings
+}
+
 // validateKyvernoPolicySpec performs structural validation on the Kyverno PolicySpec.
 func validateKyvernoPolicySpec(fldPath *field.Path, spec *kyvernoapiv1.Spec) field.ErrorList {
 	var allErrs field.ErrorList
