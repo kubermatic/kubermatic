@@ -116,6 +116,22 @@ func Run(ctx context.Context, t e2etest.T, env e2etest.Env) {
 
 		return waitForBinding(ctx, client, binding)
 	})
+
+	e2etest.Step(t, "remove the subjects from the ClusterRoleBinding and wait until KKP restores them", func() error {
+		current, err := getBinding(ctx, client)
+		if err != nil {
+			return err
+		}
+
+		// the roleRef of a ClusterRoleBinding cannot be changed, only its subjects
+		changed := current.DeepCopy()
+		changed.Subjects = nil
+		if err := client.Patch(ctx, changed, ctrlruntimeclient.MergeFrom(current)); err != nil {
+			return fmt.Errorf("failed to remove the subjects from ClusterRoleBinding: %w", err)
+		}
+
+		return waitForBinding(ctx, client, current)
+	})
 }
 
 // waitForRole waits until the ClusterRole was written again after old was read,
@@ -203,17 +219,23 @@ func restoreRole(ctx context.Context, client ctrlruntimeclient.Client, original 
 }
 
 // restoreBinding makes one attempt to bring back the original ClusterRoleBinding.
-// The test only deletes it, so a binding that exists is left alone, even if it
-// differs. It returns false if there was nothing to do.
+// It returns false if there was nothing to do.
 func restoreBinding(ctx context.Context, client ctrlruntimeclient.Client, original *rbacv1.ClusterRoleBinding) (bool, error) {
-	_, err := getBinding(ctx, client)
-	if !apierrors.IsNotFound(err) {
+	current, err := getBinding(ctx, client)
+	if apierrors.IsNotFound(err) {
+		binding := original.DeepCopy()
+		binding.ResourceVersion = ""
+		return true, client.Create(ctx, binding)
+	}
+	if err != nil {
 		return false, err
 	}
+	if equality.Semantic.DeepEqual(current.Subjects, original.Subjects) {
+		return false, nil
+	}
 
-	binding := original.DeepCopy()
-	binding.ResourceVersion = ""
-	return true, client.Create(ctx, binding)
+	current.Subjects = original.Subjects
+	return true, client.Update(ctx, current)
 }
 
 func getRole(ctx context.Context, client ctrlruntimeclient.Client) (*rbacv1.ClusterRole, error) {

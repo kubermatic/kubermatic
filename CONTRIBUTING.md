@@ -121,8 +121,6 @@ This is a rough outline of what a contributor's workflow looks like:
 - Make sure the tests pass, and add any new tests as appropriate.
 - Submit a pull request to the original repository.
 
-Thanks for your contributions!
-
 ## How to write a new e2e test
 
 This applies to new tests only. Leave existing tests as they are.
@@ -154,3 +152,5 @@ cluster:
 ```
 KUBECONFIG=<seed kubeconfig> go test -count=1 -v -tags e2e ./pkg/test/e2e/userclusterrbac -existing-cluster <cluster ID>
 ```
+
+Thanks for your contributions!
