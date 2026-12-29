@@ -77,8 +77,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	registerServer(grpcServer, srv3)
 
-	// grpc does not watch ctx. xDS streams have no natural end, so there is
-	// nothing a GracefulStop could wait for
+	// grpc does not watch ctx
 	defer context.AfterFunc(ctx, grpcServer.Stop)()
 
 	s.Log.Infow("starting management service", "listen-address", s.ListenAddress)
