@@ -58,6 +58,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	"k8s.io/utils/ptr"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlruntimeconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
@@ -71,7 +72,7 @@ const (
 	exampleDocumentation = "https://example.com/component/versions"
 )
 
-func newTestCluster(t *testing.T, crds ...string) (manager.Manager, ctrlruntimeclient.Client) {
+func newTestCluster(t *testing.T, crds ...string) (manager.Manager, ctrlruntimeclient.WithWatch) {
 	t.Helper()
 	env := &envtest.Environment{CRDDirectoryPaths: crds, ErrorIfCRDPathMissing: true}
 	cfg, err := env.Start()
@@ -88,7 +89,7 @@ func newTestCluster(t *testing.T, crds ...string) (manager.Manager, ctrlruntimec
 		Controller: ctrlruntimeconfig.Controller{SkipNameValidation: ptr.To(true)},
 	})
 	require.NoError(t, err)
-	client, err := ctrlruntimeclient.New(cfg, ctrlruntimeclient.Options{Scheme: s})
+	client, err := ctrlruntimeclient.NewWithWatch(cfg, ctrlruntimeclient.Options{Scheme: s})
 	require.NoError(t, err)
 	require.NoError(t, client.Create(t.Context(), newNamespace(testNamespace)))
 	return mgr, client
@@ -120,7 +121,7 @@ func exampleComponent() Component {
 type componentTest struct {
 	masterMgr       manager.Manager
 	seedManagers    map[string]manager.Manager
-	master, cluster ctrlruntimeclient.Client
+	master, cluster ctrlruntimeclient.WithWatch
 	seed            *kubermaticv1.Seed
 	r               *reconciler
 }
@@ -513,6 +514,98 @@ func componentWithManifest(t *testing.T, master ctrlruntimeclient.Client, name, 
 	input := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}, Data: map[string][]byte{manifestsKey: []byte(content)}}
 	require.NoError(t, master.Create(t.Context(), input))
 	return c, input
+}
+
+func TestSeedComponentSwitch(t *testing.T) {
+	for _, first := range []string{"beta", "alpha"} {
+		t.Run(first+" first", func(t *testing.T) {
+			ctx := t.Context()
+			f := newComponentTest(t)
+			require.NoError(t, f.cluster.Create(ctx, exampleCRD(t)))
+			alpha, _ := componentWithManifest(t, f.master, "alpha", update)
+			beta, input := componentWithManifest(t, f.master, "beta", update)
+			alpha.Enabled = func(s *kubermaticv1.Seed) bool { return s.Annotations["switch"] != "beta" }
+			beta.Enabled = func(s *kubermaticv1.Seed) bool { return s.Annotations["switch"] == "beta" }
+			f.r.components = []Component{alpha, beta}
+			f.install(t)
+			require.Len(t, f.seed.Status.Components, 1)
+			f.seed.Annotations["switch"] = "beta"
+			require.NoError(t, f.master.Update(ctx, f.seed))
+			if first == "beta" {
+				slices.Reverse(f.r.components)
+			}
+
+			patches := 0
+			f.r.masterClient = interceptor.NewClient(f.master, interceptor.Funcs{
+				Get: func(ctx context.Context, c ctrlruntimeclient.WithWatch, key ctrlruntimeclient.ObjectKey, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.GetOption) error {
+					if seed, ok := obj.(*kubermaticv1.Seed); ok {
+						// f.run refreshes the snapshot from the API server only after Reconcile returns.
+						f.seed.DeepCopyInto(seed)
+						return nil
+					}
+					return c.Get(ctx, key, obj, opts...)
+				},
+				SubResourcePatch: func(ctx context.Context, c ctrlruntimeclient.Client, sub string, obj ctrlruntimeclient.Object, patch ctrlruntimeclient.Patch, opts ...ctrlruntimeclient.SubResourcePatchOption) error {
+					patches++
+					return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+				},
+			})
+			require.NoError(t, f.run(t))
+			saved, err := manifest.List(ctx, f.cluster, string(beta.Name), testNamespace, false)
+			require.NoError(t, err)
+			require.Len(t, saved, 1)
+			require.NoError(t, f.cluster.Get(ctx, ctrlruntimeclient.ObjectKey{Namespace: beta.Namespace, Name: "server"}, &appsv1.Deployment{}))
+			require.NotContains(t, f.seed.Status.Components, alpha.Name)
+			require.NotContains(t, f.seed.Status.Conditions, alpha.ReadyCondition)
+			require.NotContains(t, f.seed.Status.Conditions, alpha.UsableCondition)
+			installed := f.seed.Status.Components[beta.Name]
+			require.Equal(t, "v2.0.0", installed.Version)
+			require.Equal(t, saved[0].Secret.Name, installed.ManifestSecretName)
+			require.Equal(t, kubermaticv1.SeedComponentManifestCustom, installed.ManifestSource)
+			require.Equal(t, f.seed.Generation, installed.ObservedGeneration)
+			require.NotEmpty(t, installed.Warnings)
+			require.Equal(t, ReasonNotRunning, f.seed.Status.Conditions[beta.ReadyCondition].Reason)
+			require.Equal(t, corev1.ConditionTrue, f.seed.Status.Conditions[beta.UsableCondition].Status)
+			require.Equal(t, 1, patches)
+
+			require.NoError(t, f.master.Delete(ctx, input))
+			require.NoError(t, f.run(t))
+			require.Equal(t, ReasonSecretInvalid, f.seed.Status.Conditions[beta.ReadyCondition].Reason)
+			require.Equal(t, installed, f.seed.Status.Components[beta.Name])
+			require.NoError(t, f.run(t))
+			require.Equal(t, 2, patches)
+		})
+	}
+}
+
+func TestSeedComponentStatusConflict(t *testing.T) {
+	f := newComponentTest(t)
+	require.NoError(t, f.run(t)) // add the finalizer
+
+	patches := 0
+	f.r.masterClient = interceptor.NewClient(f.master, interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c ctrlruntimeclient.Client, sub string, obj ctrlruntimeclient.Object, patch ctrlruntimeclient.Patch, opts ...ctrlruntimeclient.SubResourcePatchOption) error {
+			patches++
+			if patches == 1 {
+				f.seed.Status.Components = map[kubermaticv1.SeedComponentName]kubermaticv1.SeedComponentStatus{
+					"other": {Version: "v3.0.0"},
+				}
+				util.SetSeedCondition(f.seed, "OtherReady", corev1.ConditionTrue, "", "")
+				require.NoError(t, f.master.Status().Update(ctx, f.seed))
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+
+	err := f.run(t)
+	require.True(t, apierrors.IsConflict(err), "expected a status conflict, got %v", err)
+	require.Equal(t, 1, patches)
+	require.NotContains(t, f.seed.Status.Components, "example")
+	require.Equal(t, "v3.0.0", f.seed.Status.Components["other"].Version)
+	require.NoError(t, f.run(t))
+	require.Equal(t, "v1.0.0", f.seed.Status.Components["example"].Version)
+	require.Equal(t, "v3.0.0", f.seed.Status.Components["other"].Version)
+	require.Equal(t, corev1.ConditionTrue, f.seed.Status.Conditions["OtherReady"].Status)
 }
 
 func TestInvalidCustomManifest(t *testing.T) {

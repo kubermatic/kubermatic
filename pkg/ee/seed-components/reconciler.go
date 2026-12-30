@@ -118,13 +118,13 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 }
 
 func (r *reconciler) reportBlockedCleanup(ctx context.Context, seed *kubermaticv1.Seed, cause error) error {
-	return ctrlruntimeclient.IgnoreNotFound(util.UpdateSeedStatus(ctx, r.masterClient, seed.DeepCopy(), func(s *kubermaticv1.Seed) {
-		for _, component := range r.components {
-			if _, installed := s.Status.Components[component.Name]; installed || component.Enabled(s) {
-				setCondition(s, component.ReadyCondition, cause)
-			}
+	updated := seed.DeepCopy()
+	for _, component := range r.components {
+		if _, installed := seed.Status.Components[component.Name]; installed || component.Enabled(seed) {
+			setCondition(updated, component.ReadyCondition, cause)
 		}
-	}))
+	}
+	return r.patchStatus(ctx, seed, updated)
 }
 
 // isActive returns true if a component is turned on, or if its removal is not finished.
@@ -199,11 +199,14 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, seed
 	for i := range plans {
 		p := &plans[i]
 		component := p.component
-		componentInUse, err := r.reconcileComponent(ctx, log.With("component", component.Name), seed, cluster, p)
-		if err != nil {
+		if err := r.reconcileComponent(ctx, log.With("component", component.Name), seed, cluster, p); err != nil {
 			errs = append(errs, fmt.Errorf("failed to reconcile %s: %w", component.Name, err))
 		}
-		inUse = inUse || componentInUse
+		inUse = inUse || !p.result.removed
+	}
+
+	if err := r.updateStatus(ctx, seed, plans); err != nil {
+		errs = append(errs, err)
 	}
 
 	if len(errs) == 0 && !inUse && kubernetes.HasFinalizer(seed, CleanupFinalizer) {
@@ -211,17 +214,14 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, seed
 		return ctrlruntimeclient.IgnoreNotFound(kubernetes.TryRemoveFinalizer(ctx, r.masterClient, seed.DeepCopy(), CleanupFinalizer))
 	}
 
-	return kerrors.NewAggregate(errs)
+	return errors.Join(errs...)
 }
 
-// componentStatus collects the changes of a status. It does not start with the status from the Seed: a Seed from
-// the cache can be old, and the controller would then write old values back.
-type componentStatus struct {
-	changes []func(*kubermaticv1.SeedComponentStatus)
-}
-
-func (s *componentStatus) change(change func(*kubermaticv1.SeedComponentStatus)) {
-	s.changes = append(s.changes, change)
+type componentResult struct {
+	removed             bool
+	readyErr, usableErr error
+	crds                *manifest.CRDResult
+	manifestSecretName  string
 }
 
 type componentPlan struct {
@@ -231,6 +231,7 @@ type componentPlan struct {
 	crds      []*apiextensionsv1.CustomResourceDefinition
 	objects   []*unstructured.Unstructured
 	err       error
+	result    componentResult
 }
 
 func (p *componentPlan) checkSharedCRDs(definitions map[string][]*apiextensionsv1.CustomResourceDefinition) error {
@@ -251,38 +252,31 @@ func (p *componentPlan) checkSharedCRDs(definitions map[string][]*apiextensionsv
 	return nil
 }
 
-// reconcileComponent returns true if the component is turned on, or if its removal is not finished.
-func (r *reconciler) reconcileComponent(ctx context.Context, log *zap.SugaredLogger, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan) (bool, error) {
-	component := p.component
-	status := &componentStatus{}
-	status.change(func(s *kubermaticv1.SeedComponentStatus) {
-		s.ObservedGeneration = seed.Generation
-	})
-
+func (r *reconciler) reconcileComponent(ctx context.Context, log *zap.SugaredLogger, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan) error {
 	err := p.err
-	if p.wanted != nil {
-		status.change(func(s *kubermaticv1.SeedComponentStatus) {
-			s.ShippedVersion = p.wanted.shippedVersion
-		})
-		if err == nil {
-			err = r.install(ctx, seed, cluster, p, status)
-		}
+	if err == nil && p.wanted != nil {
+		err = r.install(ctx, seed, cluster, p)
 	} else if err == nil {
 		err = p.remove(ctx, cluster.client)
 		if err == nil {
-			return false, r.clearStatus(ctx, seed, component)
+			p.result.removed = true
+			return nil
 		}
 	}
 
-	statusErr := r.updateStatus(ctx, seed, cluster, component, status, err)
+	usableErr := p.component.Usable(ctx, cluster.client)
+	p.result.readyErr, p.result.usableErr = err, usableErr
 
 	var notReady *NotReadyError
 	if errors.As(err, &notReady) {
 		log.Infow("Component is not ready", "reason", notReady.Reason, "message", notReady.Message)
 		err = nil
 	}
+	if errors.As(usableErr, &notReady) {
+		usableErr = nil
+	}
 
-	return true, kerrors.NewAggregate([]error{err, statusErr})
+	return kerrors.NewAggregate([]error{err, usableErr})
 }
 
 func (r *reconciler) prepare(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan) error {
@@ -313,7 +307,7 @@ func (r *reconciler) prepare(ctx context.Context, seed *kubermaticv1.Seed, clust
 	return nil
 }
 
-func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan, status *componentStatus) error {
+func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan) error {
 	component, wanted := p.component, p.wanted
 	objects := p.objects
 	name := string(component.Name)
@@ -321,19 +315,7 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 	if err != nil {
 		return wanted.explain(err)
 	}
-	warnings := slices.Concat(wanted.warnings, crdWarnings(component, wanted, crdResult))
-	status.change(func(s *kubermaticv1.SeedComponentStatus) {
-		// the installed version still applies while an upgrade waits for CRDs or a busy component
-		s.Warnings = warnings
-		if s.Version == "" {
-			return
-		}
-		installed := &wantedManifest{shippedVersion: s.ShippedVersion}
-		if s.Version != kubermaticv1.SeedComponentUnknownVersion {
-			installed.version = s.Version
-		}
-		s.Warnings = append(s.Warnings, versionWarnings(component, installed)...)
-	})
+	p.result.crds = crdResult
 
 	if len(crdResult.Pending) > 0 {
 		return &NotReadyError{
@@ -376,12 +358,7 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 	main := component.MainContainer.Workload(objects, component.Namespace)
 	applied, err := owner.Apply(ctx, cluster.client, objects)
 	if err == nil || slices.Contains(objects[:len(applied)], main) {
-		status.change(func(s *kubermaticv1.SeedComponentStatus) {
-			s.Warnings = slices.Concat(warnings, versionWarnings(component, wanted))
-			s.ManifestSecretName = secret.Name
-			s.ManifestSource = wanted.source
-			s.Version = cmp.Or(wanted.version, kubermaticv1.SeedComponentUnknownVersion)
-		})
+		p.result.manifestSecretName = secret.Name
 	}
 	if err != nil {
 		return wanted.explain(err)
@@ -493,29 +470,69 @@ func (p *componentPlan) remove(ctx context.Context, client ctrlruntimeclient.Cli
 	return nil
 }
 
-func (r *reconciler) updateStatus(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, component Component, status *componentStatus, reconcileErr error) error {
-	usableErr := component.Usable(ctx, cluster.client)
-
-	err := ctrlruntimeclient.IgnoreNotFound(util.UpdateSeedStatus(ctx, r.masterClient, seed.DeepCopy(), func(s *kubermaticv1.Seed) {
-		setCondition(s, component.ReadyCondition, reconcileErr)
-		setCondition(s, component.UsableCondition, usableErr)
-
-		if s.Status.Components == nil {
-			s.Status.Components = map[kubermaticv1.SeedComponentName]kubermaticv1.SeedComponentStatus{}
-		}
-		current := s.Status.Components[component.Name]
-		for _, change := range status.changes {
-			change(&current)
-		}
-		s.Status.Components[component.Name] = current
-	}))
-
-	var notUsable *NotReadyError
-	if errors.As(usableErr, &notUsable) {
-		usableErr = nil
+func (r *reconciler) updateStatus(ctx context.Context, seed *kubermaticv1.Seed, plans []componentPlan) error {
+	current := &kubermaticv1.Seed{}
+	if err := r.masterClient.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(seed), current); err != nil {
+		return ctrlruntimeclient.IgnoreNotFound(err)
 	}
 
-	return kerrors.NewAggregate([]error{err, usableErr})
+	if current.UID != seed.UID {
+		return fmt.Errorf("seed %s was replaced during reconciliation", seed.Name)
+	}
+
+	updated := current.DeepCopy()
+	for i := range plans {
+		plans[i].applyStatus(updated, seed.Generation)
+	}
+	return r.patchStatus(ctx, current, updated)
+}
+
+func (r *reconciler) patchStatus(ctx context.Context, original, updated *kubermaticv1.Seed) error {
+	if equality.Semantic.DeepEqual(original.Status, updated.Status) {
+		return nil
+	}
+
+	// let the next reconcile handle a conflict with fresh inputs
+	patch := ctrlruntimeclient.MergeFromWithOptions(original, ctrlruntimeclient.MergeFromWithOptimisticLock{})
+	return ctrlruntimeclient.IgnoreNotFound(r.masterClient.Status().Patch(ctx, updated, patch))
+}
+
+func (p *componentPlan) applyStatus(seed *kubermaticv1.Seed, generation int64) {
+	component, result := p.component, p.result
+	if result.removed {
+		delete(seed.Status.Conditions, component.ReadyCondition)
+		delete(seed.Status.Conditions, component.UsableCondition)
+		delete(seed.Status.Components, component.Name)
+		return
+	}
+
+	setCondition(seed, component.ReadyCondition, result.readyErr)
+	setCondition(seed, component.UsableCondition, result.usableErr)
+	if seed.Status.Components == nil {
+		seed.Status.Components = map[kubermaticv1.SeedComponentName]kubermaticv1.SeedComponentStatus{}
+	}
+	status := seed.Status.Components[component.Name]
+	status.ObservedGeneration = generation
+	if p.wanted != nil {
+		status.ShippedVersion = p.wanted.shippedVersion
+	}
+	if result.manifestSecretName != "" {
+		status.ManifestSecretName = result.manifestSecretName
+		status.ManifestSource = p.wanted.source
+		status.Version = cmp.Or(p.wanted.version, kubermaticv1.SeedComponentUnknownVersion)
+	}
+	if result.crds != nil {
+		status.Warnings = slices.Concat(p.wanted.warnings, crdWarnings(component, p.wanted, result.crds))
+		// while an upgrade waits, the version warning still describes the installed workload
+		if status.Version != "" {
+			installed := &wantedManifest{shippedVersion: status.ShippedVersion}
+			if status.Version != kubermaticv1.SeedComponentUnknownVersion {
+				installed.version = status.Version
+			}
+			status.Warnings = append(status.Warnings, versionWarnings(component, installed)...)
+		}
+	}
+	seed.Status.Components[component.Name] = status
 }
 
 func setCondition(seed *kubermaticv1.Seed, conditionType kubermaticv1.SeedConditionType, err error) {
@@ -530,12 +547,4 @@ func setCondition(seed *kubermaticv1.Seed, conditionType kubermaticv1.SeedCondit
 		reason = notReady.Reason
 	}
 	util.SetSeedCondition(seed, conditionType, corev1.ConditionFalse, reason, err.Error())
-}
-
-func (r *reconciler) clearStatus(ctx context.Context, seed *kubermaticv1.Seed, component Component) error {
-	return ctrlruntimeclient.IgnoreNotFound(util.UpdateSeedStatus(ctx, r.masterClient, seed.DeepCopy(), func(s *kubermaticv1.Seed) {
-		delete(s.Status.Conditions, component.ReadyCondition)
-		delete(s.Status.Conditions, component.UsableCondition)
-		delete(s.Status.Components, component.Name)
-	}))
 }
