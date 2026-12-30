@@ -263,7 +263,7 @@ func (r *Reconciler) getClusterTemplateData(ctx context.Context, cluster *kuberm
 	}
 
 	cbsl := &kubermaticv1.ClusterBackupStorageLocation{}
-	if cluster.Spec.IsClusterBackupEnabled() {
+	if cluster.Spec.IsClusterBackupEnabled() && r.versions.KubermaticEdition.IsEE() {
 		key := types.NamespacedName{
 			Namespace: resources.KubermaticNamespace,
 			Name:      cluster.Spec.BackupConfig.BackupStorageLocation.Name,
@@ -271,8 +271,9 @@ func (r *Reconciler) getClusterTemplateData(ctx context.Context, cluster *kuberm
 
 		if err := r.Get(ctx, key, cbsl); err != nil {
 			// A defunct CBSL reference is not nice, but should not cancel the entire
-			// seed-level reconciling for this cluster.
-			cbsl = nil
+			// seed-level reconciling for this cluster. The user-cluster-controller-manager
+			// still needs the name, because its cache cannot sync without it.
+			cbsl.Name = key.Name
 		}
 	} else {
 		cbsl = nil

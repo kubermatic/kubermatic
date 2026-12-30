@@ -41,9 +41,6 @@ func SecretReconciler(credentials *corev1.Secret) reconciling.NamedSecretReconci
 		return CloudCredentialsSecretName, func(cm *corev1.Secret) (*corev1.Secret, error) {
 			awsAccessKeyID := credentials.Data[aws.AccessKeyIDKeyName]
 			awsSecretAccessKey := credentials.Data[aws.SecretAccessKeyName]
-			if awsAccessKeyID == nil || awsSecretAccessKey == nil {
-				return nil, fmt.Errorf("backup destination credentials secret is not set correctly: [%s] and [%s] can't be empty", aws.AccessKeyIDKeyName, aws.SecretAccessKeyName)
-			}
 
 			cloudCredsFile, err := getVeleroCloudCredentials(awsAccessKeyID, awsSecretAccessKey)
 			if err != nil {
