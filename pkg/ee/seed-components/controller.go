@@ -90,6 +90,7 @@ func Add(
 	masterCache := operatorManager.GetCache()
 	inNamespace := predicateutil.ByNamespace(namespace)
 	hasWorkerName := workerlabel.Predicate(workerName)
+	enqueueSeeds := handler.EnqueueRequestsFromMapFunc(r.enqueueSeeds)
 
 	bldr := builder.ControllerManagedBy(masterManager).
 		Named(ControllerName).
@@ -97,11 +98,9 @@ func Add(
 			MaxConcurrentReconciles: numWorkers,
 		}).
 		WatchesRawSource(source.Kind[ctrlruntimeclient.Object](masterCache, &kubermaticv1.Seed{}, &handler.EnqueueRequestForObject{}, inNamespace, hasWorkerName)).
-		WatchesRawSource(source.Kind[ctrlruntimeclient.Object](masterCache, &kubermaticv1.KubermaticConfiguration{}, r.enqueueSeeds(func(context.Context, ctrlruntimeclient.Object, *kubermaticv1.Seed) bool {
-			return true
-		}), inNamespace, hasWorkerName)).
-		WatchesRawSource(source.Kind[ctrlruntimeclient.Object](masterCache, &corev1.Secret{}, r.enqueueSeeds(r.usesSecret), inNamespace)).
-		WatchesRawSource(source.Kind[ctrlruntimeclient.Object](masterCache, &corev1.ConfigMap{}, r.enqueueSeeds(r.usesConfigMap), inNamespace))
+		WatchesRawSource(source.Kind[ctrlruntimeclient.Object](masterCache, &kubermaticv1.KubermaticConfiguration{}, enqueueSeeds, inNamespace, hasWorkerName)).
+		WatchesRawSource(source.Kind[ctrlruntimeclient.Object](masterCache, &corev1.Secret{}, enqueueSeeds, inNamespace)).
+		WatchesRawSource(source.Kind[ctrlruntimeclient.Object](masterCache, &corev1.ConfigMap{}, enqueueSeeds, inNamespace))
 
 	for seedName, seedManager := range seedManagers {
 		discoveryClient, err := discovery.NewDiscoveryClientForConfigAndClient(seedManager.GetConfig(), seedManager.GetHTTPClient())
@@ -139,13 +138,14 @@ func (r *reconciler) watchSeedCluster(bldr *builder.Builder, cluster *seedCluste
 
 	watch(&corev1.Secret{}, predicateutil.ByNamespace(namespace), predicateutil.Factory(manifest.IsManifest))
 
-	inComponentNamespace := predicateutil.Factory(func(o ctrlruntimeclient.Object) bool {
+	managedWorkload := predicateutil.Factory(func(o ctrlruntimeclient.Object) bool {
 		return slices.ContainsFunc(r.components, func(c Component) bool {
-			return c.Namespace == o.GetNamespace()
+			return c.Namespace == o.GetNamespace() || manifest.Owner(c.Name).Applied(o)
 		})
 	})
-	watch(&appsv1.Deployment{}, inComponentNamespace)
-	watch(&appsv1.DaemonSet{}, inComponentNamespace)
+	watch(&appsv1.Deployment{}, managedWorkload)
+	watch(&appsv1.DaemonSet{}, managedWorkload)
+	watch(&appsv1.StatefulSet{}, managedWorkload)
 
 	// a manifest of the customer can contain objects of any kind, and has to wait for their CRDs
 	watch(&apiextensionsv1.CustomResourceDefinition{}, predicate.Funcs{
@@ -193,37 +193,36 @@ func (r *reconciler) watchComponent(cluster *seedCluster, component Component) e
 }
 
 // enqueueSeeds enqueues the Seeds that use the changed object.
-func (r *reconciler) enqueueSeeds(uses func(context.Context, ctrlruntimeclient.Object, *kubermaticv1.Seed) bool) handler.EventHandler {
-	return handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, object ctrlruntimeclient.Object) []reconcile.Request {
-		seeds := &kubermaticv1.SeedList{}
-		if err := r.masterClient.List(ctx, seeds, ctrlruntimeclient.InNamespace(object.GetNamespace())); err != nil {
-			utilruntime.HandleError(fmt.Errorf("failed to list Seeds: %w", err))
+func (r *reconciler) enqueueSeeds(ctx context.Context, object ctrlruntimeclient.Object) []reconcile.Request {
+	if configMap, ok := object.(*corev1.ConfigMap); ok {
+		config, err := r.configGetter(ctx)
+		if err != nil {
+			utilruntime.HandleError(fmt.Errorf("failed to get KubermaticConfiguration: %w", err))
 			return nil
 		}
-
-		var requests []reconcile.Request
-		for _, seed := range seeds.Items {
-			if r.isActive(&seed) && uses(ctx, object, &seed) {
-				requests = append(requests, reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(&seed)})
-			}
+		if config.Spec.CABundle.Name != configMap.Name {
+			return nil
 		}
-
-		return requests
-	})
-}
-
-func (r *reconciler) usesSecret(_ context.Context, secret ctrlruntimeclient.Object, seed *kubermaticv1.Seed) bool {
-	return slices.ContainsFunc(r.components, func(c Component) bool {
-		return slices.Contains(allSecretNames(c, seed), secret.GetName())
-	})
-}
-
-func (r *reconciler) usesConfigMap(ctx context.Context, configMap ctrlruntimeclient.Object, _ *kubermaticv1.Seed) bool {
-	config, err := r.configGetter(ctx)
-	if err != nil {
-		utilruntime.HandleError(fmt.Errorf("failed to get KubermaticConfiguration: %w", err))
-		return false
 	}
 
-	return config.Spec.CABundle.Name == configMap.GetName()
+	seeds := &kubermaticv1.SeedList{}
+	if err := r.masterClient.List(ctx, seeds, ctrlruntimeclient.InNamespace(object.GetNamespace())); err != nil {
+		utilruntime.HandleError(fmt.Errorf("failed to list Seeds: %w", err))
+		return nil
+	}
+
+	secret, _ := object.(*corev1.Secret)
+	var requests []reconcile.Request
+	for _, seed := range seeds.Items {
+		if r.isActive(&seed) && (secret == nil || r.usesSecret(secret.Name, &seed)) {
+			requests = append(requests, reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(&seed)})
+		}
+	}
+	return requests
+}
+
+func (r *reconciler) usesSecret(name string, seed *kubermaticv1.Seed) bool {
+	return slices.ContainsFunc(r.components, func(c Component) bool {
+		return slices.Contains(allSecretNames(c, seed), name)
+	})
 }

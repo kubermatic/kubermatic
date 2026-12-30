@@ -57,10 +57,11 @@ func (owner Owner) fieldManager() ctrlruntimeclient.FieldOwner {
 }
 
 var (
-	crdKind        = apiextensionsv1.Kind("CustomResourceDefinition")
-	namespaceKind  = corev1.SchemeGroupVersion.WithKind("Namespace").GroupKind()
-	deploymentKind = appsv1.SchemeGroupVersion.WithKind("Deployment").GroupKind()
-	daemonSetKind  = appsv1.SchemeGroupVersion.WithKind("DaemonSet").GroupKind()
+	crdKind         = apiextensionsv1.Kind("CustomResourceDefinition")
+	namespaceKind   = corev1.SchemeGroupVersion.WithKind("Namespace").GroupKind()
+	deploymentKind  = appsv1.SchemeGroupVersion.WithKind("Deployment").GroupKind()
+	daemonSetKind   = appsv1.SchemeGroupVersion.WithKind("DaemonSet").GroupKind()
+	statefulSetKind = appsv1.SchemeGroupVersion.WithKind("StatefulSet").GroupKind()
 )
 
 // Apply returns the objects that the server accepted, including those before the first error.
@@ -148,7 +149,7 @@ func (owner Owner) StopsPods(ctx context.Context, client ctrlruntimeclient.Clien
 				continue
 			}
 			if err := client.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(object), workload); err == nil {
-				stops = stops || owner.applied(workload)
+				stops = stops || owner.Applied(workload)
 			} else if !apierrors.IsNotFound(err) {
 				return false, fmt.Errorf("failed to get %s: %w", describe(object), err)
 			}
@@ -181,12 +182,45 @@ func (owner Owner) StopsPods(ctx context.Context, client ctrlruntimeclient.Clien
 		if !equality.Semantic.DeepEqual(podTemplate(current), podTemplate(wanted)) || replicas(wanted) < replicas(current) {
 			stops = true
 		}
+		// a strategy change can release a pending rollout without changing the template
+		switch old := current.(type) {
+		case *appsv1.Deployment:
+			if old.Spec.Paused && !wanted.(*appsv1.Deployment).Spec.Paused {
+				stops = true
+			}
+		case *appsv1.DaemonSet:
+			next := wanted.(*appsv1.DaemonSet)
+			if old.Spec.UpdateStrategy.Type == appsv1.OnDeleteDaemonSetStrategyType && next.Spec.UpdateStrategy.Type == appsv1.RollingUpdateDaemonSetStrategyType {
+				stops = true
+			}
+		case *appsv1.StatefulSet:
+			next := wanted.(*appsv1.StatefulSet)
+			if partition(next) < partition(old) || startOrdinal(next) != startOrdinal(old) {
+				stops = true
+			}
+		}
 	}
 
 	return stops, nil
 }
 
-// NotRunning returns a text for each Deployment and DaemonSet that does not run completely yet.
+func startOrdinal(w *appsv1.StatefulSet) int32 {
+	return ptr.Deref(w.Spec.Ordinals, appsv1.StatefulSetOrdinals{}).Start
+}
+
+// lowering the partition can restart old Pods without a template change.
+// OnDelete holds back all Pods until an administrator replaces them.
+func partition(w *appsv1.StatefulSet) int32 {
+	if w.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		return replicas(w)
+	}
+	if rolling := w.Spec.UpdateStrategy.RollingUpdate; rolling != nil {
+		return min(replicas(w), ptr.Deref(rolling.Partition, 0))
+	}
+	return 0
+}
+
+// NotRunning reports workloads that have not finished rolling out.
 // The objects must be the ones that Apply returned.
 func NotRunning(applied []*unstructured.Unstructured, main *unstructured.Unstructured) ([]string, error) {
 	var problems []string
@@ -199,22 +233,28 @@ func NotRunning(applied []*unstructured.Unstructured, main *unstructured.Unstruc
 			return nil, fmt.Errorf("failed to convert %s: %w", describe(object), err)
 		}
 
+		isMain := main != nil && idOf(object) == idOf(main)
+		if _, daemon := workload.(*appsv1.DaemonSet); isMain && !daemon && replicas(workload) == 0 {
+			problems = append(problems, fmt.Sprintf("%s has 0 replicas", describe(object)))
+			continue
+		}
 		switch w := workload.(type) {
 		case *appsv1.Deployment:
-			// a rollout can be complete after another controller scaled the server to zero
-			if main != nil && idOf(object) == idOf(main) && replicas(w) == 0 {
-				problems = append(problems, fmt.Sprintf("%s has 0 replicas", describe(object)))
-				continue
-			}
 			complete, err := kubernetes.IsDeploymentRolloutComplete(w, 0)
 			if err != nil {
 				problems = append(problems, err.Error())
 			} else if !complete {
-				problems = append(problems, fmt.Sprintf("%s has %d available Pods", describe(object), w.Status.AvailableReplicas))
+				problems = append(problems, fmt.Sprintf("%s has %d of %d available Pods", describe(object), w.Status.AvailableReplicas, replicas(w)))
+			}
+		case *appsv1.StatefulSet:
+			if !statefulSetReady(w) {
+				problems = append(problems, fmt.Sprintf("%s has %d of %d available Pods, %d updated", describe(object), w.Status.AvailableReplicas, replicas(w), w.Status.UpdatedReplicas))
 			}
 		case *appsv1.DaemonSet:
 			status := w.Status
-			if status.ObservedGeneration < w.Generation ||
+			if isMain && status.DesiredNumberScheduled == 0 {
+				problems = append(problems, fmt.Sprintf("%s has no matching nodes", describe(object)))
+			} else if status.ObservedGeneration < w.Generation ||
 				status.UpdatedNumberScheduled < status.DesiredNumberScheduled ||
 				status.NumberAvailable < status.DesiredNumberScheduled {
 				problems = append(problems, fmt.Sprintf("%s has %d of %d available Pods", describe(object), status.NumberAvailable, status.DesiredNumberScheduled))
@@ -225,32 +265,54 @@ func NotRunning(applied []*unstructured.Unstructured, main *unstructured.Unstruc
 	return problems, nil
 }
 
+func statefulSetReady(w *appsv1.StatefulSet) bool {
+	status, desired := w.Status, replicas(w)
+	if status.ObservedGeneration < w.Generation || status.Replicas != desired || status.ReadyReplicas < desired || status.AvailableReplicas < desired {
+		return false
+	}
+	if w.Spec.UpdateStrategy.Type == appsv1.OnDeleteStatefulSetStrategyType {
+		return status.UpdatedReplicas == desired
+	}
+	if held := partition(w); held > 0 {
+		return status.UpdatedReplicas >= desired-held
+	}
+	return status.UpdatedReplicas == desired && status.CurrentRevision == status.UpdateRevision
+}
+
 func newWorkload(object *unstructured.Unstructured) ctrlruntimeclient.Object {
 	switch object.GroupVersionKind().GroupKind() {
 	case deploymentKind:
 		return &appsv1.Deployment{}
 	case daemonSetKind:
 		return &appsv1.DaemonSet{}
+	case statefulSetKind:
+		return &appsv1.StatefulSet{}
 	default:
 		return nil
 	}
 }
 
 func podTemplate(workload ctrlruntimeclient.Object) corev1.PodTemplateSpec {
-	if deployment, ok := workload.(*appsv1.Deployment); ok {
-		return deployment.Spec.Template
+	switch w := workload.(type) {
+	case *appsv1.Deployment:
+		return w.Spec.Template
+	case *appsv1.StatefulSet:
+		return w.Spec.Template
+	default:
+		return workload.(*appsv1.DaemonSet).Spec.Template
 	}
-
-	return workload.(*appsv1.DaemonSet).Spec.Template
 }
 
 // replicas returns the wanted number of Pods. A DaemonSet has no such number.
 func replicas(workload ctrlruntimeclient.Object) int32 {
-	if deployment, ok := workload.(*appsv1.Deployment); ok {
-		return ptr.Deref(deployment.Spec.Replicas, 1)
+	switch w := workload.(type) {
+	case *appsv1.Deployment:
+		return ptr.Deref(w.Spec.Replicas, 1)
+	case *appsv1.StatefulSet:
+		return ptr.Deref(w.Spec.Replicas, 1)
+	default:
+		return 0
 	}
-
-	return 0
 }
 
 // Prune deletes the objects of older manifests that the new manifest does not have, and then the Secrets
@@ -354,15 +416,15 @@ func (owner Owner) PruneKept(ctx context.Context, client ctrlruntimeclient.Clien
 	return nil
 }
 
-// a customer who copies an object also copies its labels, but not its field managers.
-func (owner Owner) applied(object ctrlruntimeclient.Object) bool {
+// Applied checks field managers because copies can carry the original labels.
+func (owner Owner) Applied(object ctrlruntimeclient.Object) bool {
 	return slices.ContainsFunc(object.GetManagedFields(), func(entry metav1.ManagedFieldsEntry) bool {
 		return entry.Manager == string(owner.fieldManager()) && entry.Operation == metav1.ManagedFieldsOperationApply
 	})
 }
 
 func (owner Owner) deleteManaged(ctx context.Context, client ctrlruntimeclient.Client, object ctrlruntimeclient.Object) error {
-	if !owner.applied(object) {
+	if !owner.Applied(object) {
 		return nil
 	}
 
@@ -397,24 +459,22 @@ func idsOf(objects []*unstructured.Unstructured) map[objectID]struct{} {
 
 // Ownership records the objects each component has installed or wants to install on one Seed.
 type Ownership struct {
-	saved      map[objectID][]Owner
-	wanted     map[objectID][]Owner
-	kept       map[schema.GroupKind][]Owner
-	incomplete []Owner
+	saved  map[objectID][]Owner
+	wanted map[objectID][]Owner
+	owners []Owner
 }
 
 func NewOwnership() *Ownership {
 	return &Ownership{
 		saved:  map[objectID][]Owner{},
 		wanted: map[objectID][]Owner{},
-		kept:   map[schema.GroupKind][]Owner{},
 	}
 }
 
-func (o *Ownership) Add(owner Owner, saved []Saved, objects []*unstructured.Unstructured, keep []schema.GroupKind, missing bool) {
+func (o *Ownership) Add(owner Owner, saved []Saved, objects []*unstructured.Unstructured) {
+	o.owners = append(o.owners, owner)
 	for _, revision := range saved {
 		if revision.Err != nil {
-			missing = true
 			continue
 		}
 		for _, object := range revision.Objects {
@@ -422,40 +482,34 @@ func (o *Ownership) Add(owner Owner, saved []Saved, objects []*unstructured.Unst
 			o.saved[id] = append(o.saved[id], owner)
 		}
 	}
-	if missing {
-		o.incomplete = append(o.incomplete, owner)
-	}
 	for _, object := range objects {
 		id := idOf(object)
 		o.wanted[id] = append(o.wanted[id], owner)
-	}
-	for _, kind := range keep {
-		o.kept[kind] = append(o.kept[kind], owner)
 	}
 }
 
 // Conflict gives an existing owner priority. Without one, all competing requests fail.
 func (o *Ownership) Conflict(ctx context.Context, client ctrlruntimeclient.Client, owner Owner, objects []*unstructured.Unstructured) (string, error) {
-	other := func(peer Owner) bool { return peer != owner }
+	seen := make(map[objectID]struct{}, len(objects))
 	for _, object := range objects {
 		id := idOf(object)
 		if id.GroupKind == crdKind || id.GroupKind == namespaceKind {
 			continue
 		}
+		if _, duplicate := seen[id]; duplicate {
+			return fmt.Sprintf("%s appears more than once in the manifest", describe(object)), nil
+		}
+		seen[id] = struct{}{}
 
 		owners, known := o.saved[id]
-		// a retained object or a lost inventory can leave a live owner without a reservation
-		if !known {
-			candidates := slices.Concat(o.kept[id.GroupKind], o.incomplete, o.wanted[id])
-			if !slices.ContainsFunc(candidates, other) {
-				continue
-			}
+		// an older inventory can survive even when the revision that applied this object is lost
+		if !known && len(o.owners) > 1 {
 			current, err := getObject(ctx, client, object)
 			if err != nil {
 				return "", err
 			}
-			for _, peer := range candidates {
-				if current != nil && peer.applied(current) {
+			for _, peer := range o.owners {
+				if current != nil && peer.Applied(current) {
 					owners = append(owners, peer)
 				}
 			}
@@ -503,6 +557,7 @@ func safeReason(err error) string {
 		}
 	}
 	if len(fields) > 0 {
+		slices.Sort(fields)
 		reason += " (" + strings.Join(fields, ", ") + ")"
 	}
 

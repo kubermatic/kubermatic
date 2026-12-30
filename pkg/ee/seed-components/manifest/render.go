@@ -76,9 +76,46 @@ func Capabilities(client discovery.DiscoveryInterface) (*chartutil.Capabilities,
 	}, nil
 }
 
+// Helm logs the losing value when a global table conflicts with a scalar in a dependency.
+// Check both directions before Helm sees any Secret data.
+func checkGlobals(ch *chart.Chart, values, parent map[string]any) error {
+	defaults, _ := ch.Values[chartutil.GlobalKey].(map[string]any)
+	custom, _ := values[chartutil.GlobalKey].(map[string]any)
+	local := overrideAll(defaults, custom)
+	if _, err := override(parent, local, "global."); err != nil {
+		return err
+	}
+	globals, err := override(local, parent, "global.")
+	if err != nil {
+		return err
+	}
+	for _, dep := range ch.Dependencies() {
+		names := []string{dep.Name()}
+		for _, ref := range ch.Metadata.Dependencies {
+			if ref.Name == dep.Name() && ref.Alias != "" {
+				names = append(names, ref.Alias)
+			}
+		}
+		for _, name := range names {
+			child, _ := values[name].(map[string]any)
+			if defaults, ok := ch.Values[name].(map[string]any); ok {
+				child = overrideAll(defaults, child)
+			}
+			if err := checkGlobals(dep, child, globals); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // Render returns all objects of a chart, including its CRDs, but without its Helm hooks.
 // Templates cannot read objects from a cluster.
 func Render(ch *chart.Chart, releaseName, namespace string, values map[string]any, capabilities *chartutil.Capabilities) ([]*unstructured.Unstructured, error) {
+	if err := checkGlobals(ch, values, nil); err != nil {
+		return nil, err
+	}
+
 	install := action.NewInstall(&action.Configuration{
 		Log: func(string, ...any) {},
 	})
@@ -130,7 +167,7 @@ func Parse(content []byte) ([]*unstructured.Unstructured, error) {
 		}
 
 		items := []unstructured.Unstructured{*object}
-		if object.IsList() {
+		if object.GetName() == "" && object.IsList() {
 			list, err := object.ToList()
 			if err != nil {
 				return nil, fmt.Errorf("document %d is not a list of Kubernetes objects", i+1)
@@ -140,6 +177,10 @@ func Parse(content []byte) ([]*unstructured.Unstructured, error) {
 		for _, item := range items {
 			if item.GetAPIVersion() == "" || item.GetKind() == "" || item.GetName() == "" {
 				return nil, fmt.Errorf("document %d contains an object without apiVersion, kind or metadata.name", i+1)
+			}
+			// the inventory stores each item as a separate document, where an items array looks like a list.
+			if item.IsList() {
+				return nil, fmt.Errorf("document %d contains a named object with an unsupported items array", i+1)
 			}
 			objects = append(objects, &item)
 		}

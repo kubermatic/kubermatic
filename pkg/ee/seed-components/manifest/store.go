@@ -47,7 +47,7 @@ import (
 )
 
 const (
-	// ComponentLabel is set on the Secrets with the installed manifests and on the CRDs of a component.
+	// ComponentLabel is set on the Secrets with the installed manifests.
 	// Its value is the name of the component.
 	ComponentLabel = "kubermatic.k8c.io/seed-component"
 
@@ -55,8 +55,10 @@ const (
 	// objects KKP created.
 	secretFinalizer = "kubermatic.k8c.io/seed-component-manifest"
 
-	secretKey      = "manifests.yaml"
-	recoverySuffix = "-recovery"
+	secretKey         = "manifests.yaml"
+	manifestSeparator = "-manifest-"
+	hashBytes         = 8
+	recoverySuffix    = "-recovery"
 )
 
 // Saved is a manifest that was read from its Secret.
@@ -99,7 +101,16 @@ func newSecret(component, namespace string, content []byte) *corev1.Secret {
 func secretName(component string, content []byte) string {
 	hash := sha256.Sum256(content)
 
-	return fmt.Sprintf("%s-manifest-%s", component, hex.EncodeToString(hash[:8]))
+	return component + manifestSeparator + hex.EncodeToString(hash[:hashBytes])
+}
+
+func belongsTo(component, name string) bool {
+	hash, ok := strings.CutPrefix(strings.TrimSuffix(name, recoverySuffix), component+manifestSeparator)
+	if !ok || len(hash) != hex.EncodedLen(hashBytes) {
+		return false
+	}
+	_, err := hex.DecodeString(hash)
+	return err == nil
 }
 
 // Save creates the Secret. A Secret with the same name and other content is replaced.
@@ -121,6 +132,7 @@ func Save(ctx context.Context, client ctrlruntimeclient.Client, reader ctrlrunti
 
 	// Kubernetes protects only the content of an immutable Secret
 	updated := existing.DeepCopy()
+	updated.Immutable = secret.Immutable
 	kubernetes.EnsureLabels(updated, secret.Labels)
 	kubernetes.AddFinalizer(updated, secret.Finalizers...)
 	if !equality.Semantic.DeepEqual(existing, updated) {
@@ -182,16 +194,18 @@ func List(ctx context.Context, client ctrlruntimeclient.Client, component, names
 	}
 
 	var saved []Saved
+	var restoreErr error
 	byName := map[string]Saved{}
 	for i := range secrets.Items {
 		secret := &secrets.Items[i]
-		if !strings.HasPrefix(secret.Name, component+"-manifest-") || !IsManifest(secret) {
+		if !IsManifest(secret) || !belongsTo(component, secret.Name) {
 			continue
 		}
 		objects, err := read(component, secret)
 		if err != nil && secret.DeletionTimestamp != nil {
-			if err := deleteSecret(ctx, client, secret); err != nil {
-				return nil, err
+			if cleanupErr := deleteSecret(ctx, client, secret); cleanupErr != nil {
+				restoreErr = cleanupErr
+				saved = append(saved, Saved{Secret: secret, Err: err})
 			}
 			continue
 		}
@@ -205,7 +219,6 @@ func List(ctx context.Context, client ctrlruntimeclient.Client, component, names
 	}
 
 	// keep the inventory for ownership checks even when a Secret cannot be restored
-	var restoreErr error
 	for name, item := range byName {
 		original := strings.TrimSuffix(name, recoverySuffix)
 		if name != original && byName[original].Secret != nil {

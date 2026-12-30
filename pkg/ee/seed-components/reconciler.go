@@ -43,8 +43,10 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/labels"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/discovery"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -103,11 +105,26 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 	// a new manager starts as soon as the kubeconfig of the Seed is available
 	cluster, ok := r.seeds[seed.Name]
 	if !ok {
+		if seed.DeletionTimestamp != nil && kubernetes.HasFinalizer(seed, CleanupFinalizer) {
+			err := errors.New("component cleanup is blocked until KKP can connect to the Seed again. Check the Seed kubeconfig")
+			log.Warn(err)
+			return reconcile.Result{}, r.reportBlockedCleanup(ctx, seed, err)
+		}
 		log.Debug("There is no connection to the Seed cluster yet, skipping")
 		return reconcile.Result{}, nil
 	}
 
 	return reconcile.Result{}, r.reconcile(ctx, log, seed, cluster)
+}
+
+func (r *reconciler) reportBlockedCleanup(ctx context.Context, seed *kubermaticv1.Seed, cause error) error {
+	return ctrlruntimeclient.IgnoreNotFound(util.UpdateSeedStatus(ctx, r.masterClient, seed.DeepCopy(), func(s *kubermaticv1.Seed) {
+		for _, component := range r.components {
+			if _, installed := s.Status.Components[component.Name]; installed || component.Enabled(s) {
+				setCondition(s, component.ReadyCondition, cause)
+			}
+		}
+	}))
 }
 
 // isActive returns true if a component is turned on, or if its removal is not finished.
@@ -125,6 +142,7 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, seed
 
 	// read all inventories and requests before any component can take ownership
 	ownership := manifest.NewOwnership()
+	definitions := map[string][]*apiextensionsv1.CustomResourceDefinition{}
 	plans := make([]componentPlan, len(r.components))
 	var inventoryErr error
 	for i, component := range r.components {
@@ -137,6 +155,10 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, seed
 		p.saved, p.err = manifest.List(ctx, cluster.client, string(component.Name), seed.Namespace, enabled)
 		if p.err != nil {
 			if len(p.saved) == 0 {
+				if seed.DeletionTimestamp != nil {
+					err := errors.New("component cleanup is blocked because KKP cannot list manifest Secrets on the Seed. Check API access")
+					return kerrors.NewAggregate([]error{err, r.reportBlockedCleanup(ctx, seed, err)})
+				}
 				inventoryErr = p.err
 			}
 		} else if err := r.watchComponent(cluster, component); err != nil && !meta.IsNoMatchError(err) {
@@ -144,8 +166,10 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, seed
 		} else if enabled {
 			p.err = r.prepare(ctx, seed, cluster, p)
 		}
-		missing := enabled && len(p.saved) == 0 && (p.err != nil || seed.Status.Components[component.Name].ManifestSecretName != "")
-		ownership.Add(manifest.Owner(component.Name), p.saved, p.objects, component.keptOnDisable(), missing)
+		ownership.Add(manifest.Owner(component.Name), p.saved, p.objects)
+		for _, crd := range p.crds {
+			definitions[crd.Name] = append(definitions[crd.Name], crd)
+		}
 	}
 
 	// decide all claims before cleanup can delete a retained object
@@ -156,6 +180,10 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, seed
 		}
 		if inventoryErr != nil {
 			p.err = inventoryErr
+			continue
+		}
+		if err := p.checkSharedCRDs(definitions); err != nil {
+			p.err = err
 			continue
 		}
 		conflict, err := ownership.Conflict(ctx, cluster.client, manifest.Owner(p.component.Name), p.objects)
@@ -205,6 +233,24 @@ type componentPlan struct {
 	err       error
 }
 
+func (p *componentPlan) checkSharedCRDs(definitions map[string][]*apiextensionsv1.CustomResourceDefinition) error {
+	for _, crd := range p.crds {
+		for _, other := range definitions[crd.Name] {
+			if crd == other {
+				continue
+			}
+			if !equality.Semantic.DeepEqual(crd.Spec, other.Spec) ||
+				labels.Conflicts(crd.Labels, other.Labels) || labels.Conflicts(crd.Annotations, other.Annotations) {
+				return &NotReadyError{
+					Reason:  ReasonResourceOwnershipConflict,
+					Message: fmt.Sprintf("Components request conflicting definitions of CRD %s", crd.Name),
+				}
+			}
+		}
+	}
+	return nil
+}
+
 // reconcileComponent returns true if the component is turned on, or if its removal is not finished.
 func (r *reconciler) reconcileComponent(ctx context.Context, log *zap.SugaredLogger, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan) (bool, error) {
 	component := p.component
@@ -252,7 +298,7 @@ func (r *reconciler) prepare(ctx context.Context, seed *kubermaticv1.Seed, clust
 
 	crds, objects, err := manifest.SplitCRDs(wanted.objects)
 	if err != nil {
-		return err
+		return wanted.explain(err)
 	}
 	if err := checkMissingCRDs(ctx, cluster.client, component, wanted, crds); err != nil {
 		return err
@@ -271,13 +317,22 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 	component, wanted := p.component, p.wanted
 	objects := p.objects
 	name := string(component.Name)
-	crdResult, err := manifest.ApplyCRDs(ctx, cluster.client, name, p.crds, wanted.neededCRDs)
+	crdResult, err := manifest.ApplyCRDs(ctx, cluster.client, name, p.crds)
 	if err != nil {
-		return err
+		return wanted.explain(err)
 	}
 	warnings := slices.Concat(wanted.warnings, crdWarnings(component, wanted, crdResult))
 	status.change(func(s *kubermaticv1.SeedComponentStatus) {
+		// the installed version still applies while an upgrade waits for CRDs or a busy component
 		s.Warnings = warnings
+		if s.Version == "" {
+			return
+		}
+		installed := &wantedManifest{shippedVersion: s.ShippedVersion}
+		if s.Version != kubermaticv1.SeedComponentUnknownVersion {
+			installed.version = s.Version
+		}
+		s.Warnings = append(s.Warnings, versionWarnings(component, installed)...)
 	})
 
 	if len(crdResult.Pending) > 0 {
@@ -321,8 +376,8 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 	main := component.MainContainer.Workload(objects, component.Namespace)
 	applied, err := owner.Apply(ctx, cluster.client, objects)
 	if err == nil || slices.Contains(objects[:len(applied)], main) {
-		warnings = append(warnings, versionWarnings(component, wanted)...)
 		status.change(func(s *kubermaticv1.SeedComponentStatus) {
+			s.Warnings = slices.Concat(warnings, versionWarnings(component, wanted))
 			s.ManifestSecretName = secret.Name
 			s.ManifestSource = wanted.source
 			s.Version = cmp.Or(wanted.version, kubermaticv1.SeedComponentUnknownVersion)
@@ -356,28 +411,40 @@ func checkDowngrade(ctx context.Context, cluster *seedCluster, seed *kubermaticv
 		return nil
 	}
 
+	status := seed.Status.Components[component.Name]
+	// if the recorded Secret is missing or unreadable, keep the last installed version as a safeguard
+	installedVersion := status.Version
 	for _, installed := range saved {
+		if installed.Err != nil {
+			continue
+		}
 		version := component.MainContainer.Version(installed.Objects, component.Namespace)
+		if installed.Secret.Name == status.ManifestSecretName {
+			installedVersion = version
+			continue
+		}
 		if !manifest.IsOlder(wanted.version, version) {
 			continue
 		}
 
-		if installed.Secret.Name != seed.Status.Components[component.Name].ManifestSecretName {
-			// an interrupted upgrade can stop before or after applying the workload.
-			// the cache can still show the old image, so confirm it before allowing a downgrade.
-			reader := cluster.manager.GetAPIReader()
-			var err error
-			version, err = manifest.Owner(component.Name).InstalledVersion(ctx, reader, component.MainContainer, installed.Objects, component.Namespace)
-			if err != nil {
-				return err
-			}
+		// an interrupted upgrade can stop before or after applying the workload.
+		// the cache can still show the old image, so confirm it before allowing a downgrade.
+		reader := cluster.manager.GetAPIReader()
+		version, err := manifest.Owner(component.Name).InstalledVersion(ctx, reader, component.MainContainer, installed.Objects, component.Namespace)
+		if err != nil {
+			return err
 		}
 		if manifest.IsOlder(wanted.version, version) {
-			return &NotReadyError{
-				Reason: ReasonDowngradeRefused,
-				Message: fmt.Sprintf("Version %s of %s is installed, and KKP does not replace it with the older version %s. To allow this, set the annotation %s: %s on the Seed",
-					version, component.Name, wanted.version, kubermaticv1.SeedComponentDowngradeAnnotation, component.Name),
-			}
+			installedVersion = version
+			break
+		}
+	}
+
+	if manifest.IsOlder(wanted.version, installedVersion) {
+		return &NotReadyError{
+			Reason: ReasonDowngradeRefused,
+			Message: fmt.Sprintf("Version %s of %s is installed, and KKP does not replace it with the older version %s. To allow this, set the annotation %s: %s on the Seed",
+				installedVersion, component.Name, wanted.version, kubermaticv1.SeedComponentDowngradeAnnotation, component.Name),
 		}
 	}
 

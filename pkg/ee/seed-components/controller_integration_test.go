@@ -27,6 +27,8 @@ package seedcomponents
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -48,6 +50,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/wait"
@@ -60,9 +63,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/yaml"
 )
 
-const testNamespace = "kubermatic"
+const (
+	testNamespace        = "kubermatic"
+	exampleDocumentation = "https://example.com/component/versions"
+)
 
 func newTestCluster(t *testing.T, crds ...string) (manager.Manager, ctrlruntimeclient.Client) {
 	t.Helper()
@@ -90,6 +97,7 @@ func newTestCluster(t *testing.T, crds ...string) (manager.Manager, ctrlruntimec
 func exampleComponent() Component {
 	return Component{
 		Name: "example", Namespace: "example", Chart: "example", VersionValue: "tag",
+		Documentation: exampleDocumentation,
 		MainContainer: manifest.ContainerRef{Kind: appsv1.SchemeGroupVersion.WithKind("Deployment").GroupKind(), Name: "server", Container: "main"},
 		Enabled:       func(seed *kubermaticv1.Seed) bool { return seed.Annotations["example.com/enabled"] == "true" },
 		Customization: func(seed *kubermaticv1.Seed) kubermaticv1.ComponentCustomization {
@@ -109,7 +117,16 @@ func exampleComponent() Component {
 	}
 }
 
-func TestSeedComponentLifecycle(t *testing.T) {
+type componentTest struct {
+	masterMgr       manager.Manager
+	seedManagers    map[string]manager.Manager
+	master, cluster ctrlruntimeclient.Client
+	seed            *kubermaticv1.Seed
+	r               *reconciler
+}
+
+func newComponentTest(t *testing.T) *componentTest {
+	t.Helper()
 	ctx := t.Context()
 	masterMgr, master := newTestCluster(t, "../../crd/k8c.io/kubermatic.k8c.io_seeds.yaml", "../../crd/k8c.io/kubermatic.k8c.io_kubermaticconfigurations.yaml")
 	seedMgr, cluster := newTestCluster(t)
@@ -125,14 +142,37 @@ func TestSeedComponentLifecycle(t *testing.T) {
 	require.NoError(t, master.Create(ctx, seed))
 	util.SetSeedCondition(seed, kubermaticv1.SeedConditionClusterInitialized, corev1.ConditionTrue, "", "")
 	require.NoError(t, master.Status().Update(ctx, seed))
-	key := ctrlruntimeclient.ObjectKeyFromObject(seed)
 	component := exampleComponent()
 	log := zap.NewNop().Sugar()
-	require.NoError(t, Add(masterMgr, masterMgr, map[string]manager.Manager{seed.Name: seedMgr}, log, testNamespace, "testdata", getConfig, 1, "", component))
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(seedMgr.GetConfig())
+	require.NoError(t, err)
+	r := reconciler{
+		log: log, masterClient: master, configGetter: getConfig, chartsDirectory: "testdata", components: []Component{component},
+		seeds: map[string]*seedCluster{seed.Name: {
+			manager: seedMgr, client: cluster, discovery: discoveryClient, watched: map[kubermaticv1.SeedComponentName]struct{}{},
+		}},
+	}
+	return &componentTest{
+		masterMgr: masterMgr, seedManagers: map[string]manager.Manager{seed.Name: seedMgr},
+		master: master, cluster: cluster, seed: seed, r: &r,
+	}
+}
 
-	managerCtx, cancel := context.WithCancel(ctx)
+func (f *componentTest) run(t *testing.T) error {
+	t.Helper()
+	ctx := t.Context()
+	key := ctrlruntimeclient.ObjectKeyFromObject(f.seed)
+	_, err := f.r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
+	require.NoError(t, f.master.Get(ctx, key, f.seed))
+	return err
+}
+
+func (f *componentTest) start(t *testing.T) func() {
+	t.Helper()
+	require.NoError(t, Add(f.masterMgr, f.masterMgr, f.seedManagers, f.r.log, testNamespace, f.r.chartsDirectory, f.r.configGetter, 1, "", f.r.components...))
+	managerCtx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- masterMgr.Start(managerCtx) }()
+	go func() { done <- f.masterMgr.Start(managerCtx) }()
 	stop := sync.OnceFunc(func() {
 		cancel()
 		select {
@@ -144,18 +184,31 @@ func TestSeedComponentLifecycle(t *testing.T) {
 	})
 	t.Cleanup(stop)
 
-	waitForReady := func(status corev1.ConditionStatus, reason string) {
-		t.Helper()
-		err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
-			if err := master.Get(ctx, key, seed); err != nil {
-				return false, err
-			}
-			condition := seed.Status.Conditions[component.ReadyCondition]
-			return condition.Status == status && condition.Reason == reason, nil
-		})
-		require.NoError(t, err, "last status: %+v", seed.Status)
-	}
-	waitForReady(corev1.ConditionFalse, ReasonNotRunning)
+	return stop
+}
+
+func (f *componentTest) waitForReady(t *testing.T, status corev1.ConditionStatus, reason string) {
+	t.Helper()
+	ctx := t.Context()
+	key := ctrlruntimeclient.ObjectKeyFromObject(f.seed)
+	err := wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		if err := f.master.Get(ctx, key, f.seed); err != nil {
+			return false, err
+		}
+		condition := f.seed.Status.Conditions[f.r.components[0].ReadyCondition]
+		return condition.Status == status && condition.Reason == reason, nil
+	})
+	require.NoError(t, err, "last status: %+v", f.seed.Status)
+}
+
+func TestSeedComponentLifecycle(t *testing.T) {
+	ctx := t.Context()
+	f := newComponentTest(t)
+	master, cluster, seed, r := f.master, f.cluster, f.seed, f.r
+	component := r.components[0]
+	stop := f.start(t)
+
+	f.waitForReady(t, corev1.ConditionFalse, ReasonNotRunning)
 	server := &appsv1.Deployment{}
 	serverKey := ctrlruntimeclient.ObjectKey{Namespace: component.Namespace, Name: component.MainContainer.Name}
 	require.NoError(t, cluster.Get(ctx, serverKey, server))
@@ -168,30 +221,35 @@ func TestSeedComponentLifecycle(t *testing.T) {
 		require.NoError(t, cluster.Status().Update(ctx, server))
 	}
 	finishRollout()
-	waitForReady(corev1.ConditionTrue, "")
-	stop()
+	f.waitForReady(t, corev1.ConditionTrue, "")
+	uid := server.UID
+	require.NoError(t, cluster.Delete(ctx, server))
+	f.waitForReady(t, corev1.ConditionFalse, ReasonNotRunning)
+	require.NoError(t, cluster.Get(ctx, serverKey, server))
+	require.NotEqual(t, uid, server.UID)
+	require.Equal(t, "example.com/server:v1.0.0", server.Spec.Template.Spec.Containers[0].Image)
+	finishRollout()
+	f.waitForReady(t, corev1.ConditionTrue, "")
 
-	// reconcile synchronously so the next resource versions cover exactly one pass
-	discoveryClient, err := discovery.NewDiscoveryClientForConfig(seedMgr.GetConfig())
-	require.NoError(t, err)
-	r := reconciler{
-		log: log, masterClient: master, configGetter: getConfig, chartsDirectory: "testdata", components: []Component{component},
-		seeds: map[string]*seedCluster{seed.Name: {
-			manager: seedMgr, client: cluster, discovery: discoveryClient, watched: map[kubermaticv1.SeedComponentName]struct{}{},
-		}},
-	}
-	run := func() error {
-		t.Helper()
-		_, err := r.Reconcile(ctx, reconcile.Request{NamespacedName: key})
-		require.NoError(t, master.Get(ctx, key, seed))
-		return err
-	}
 	installed := seed.Status.Components[component.Name]
 	require.Equal(t, "v1.0.0", installed.Version)
 	saved := &corev1.Secret{}
 	savedKey := ctrlruntimeclient.ObjectKey{Namespace: testNamespace, Name: installed.ManifestSecretName}
 	require.NoError(t, cluster.Get(ctx, savedKey, saved))
+	original := saved.DeepCopy()
+	require.NoError(t, cluster.Delete(ctx, saved))
+	require.NoError(t, wait.PollUntilContextTimeout(ctx, 50*time.Millisecond, 20*time.Second, true, func(ctx context.Context) (bool, error) {
+		if err := cluster.Get(ctx, savedKey, saved); err != nil {
+			return false, ctrlruntimeclient.IgnoreNotFound(err)
+		}
+		return saved.UID != original.UID, nil
+	}))
+	require.Equal(t, original.Data, saved.Data)
 	require.True(t, ptr.Deref(saved.Immutable, false))
+	stop()
+
+	// reconcile synchronously so the next resource versions cover exactly one pass
+	run := func() error { return f.run(t) }
 	seedVersion, serverVersion, secretVersion := seed.ResourceVersion, server.ResourceVersion, saved.ResourceVersion
 	require.NoError(t, run())
 	require.NoError(t, cluster.Get(ctx, serverKey, server))
@@ -224,7 +282,7 @@ func TestSeedComponentLifecycle(t *testing.T) {
 	require.NoError(t, run())
 	require.Equal(t, corev1.ConditionTrue, seed.Status.Conditions[component.ReadyCondition].Status)
 
-	testComponentUpgrade(t, master, r.seeds[seed.Name], seed, component, run)
+	testComponentUpgrade(t, r, seed, run)
 
 	require.NoError(t, cluster.Get(ctx, savedKey, saved))
 	delete(saved.Labels, manifest.ComponentLabel)
@@ -242,7 +300,7 @@ func TestSeedComponentLifecycle(t *testing.T) {
 	require.NoError(t, cluster.Get(ctx, ctrlruntimeclient.ObjectKey{Name: "widgets.example.com"}, &apiextensionsv1.CustomResourceDefinition{}))
 
 	t.Run("ownership", func(t *testing.T) {
-		testComponentOwnership(t, &r, seed, run)
+		testComponentOwnership(t, r, seed, run)
 	})
 }
 
@@ -251,6 +309,9 @@ type testSeedClient struct {
 	cached           *appsv1.Deployment
 	missingConfigMap ctrlruntimeclient.ObjectKey
 	denySecret       string
+	denyPatch        string
+	staleSecret      *corev1.Secret
+	offline          bool
 }
 
 func (c testSeedClient) Get(ctx context.Context, key ctrlruntimeclient.ObjectKey, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.GetOption) error {
@@ -261,7 +322,12 @@ func (c testSeedClient) Get(ctx context.Context, key ctrlruntimeclient.ObjectKey
 		c.cached.DeepCopyInto(server)
 		return nil
 	}
-	return c.Client.Get(ctx, key, obj, opts...)
+	err := c.Client.Get(ctx, key, obj, opts...)
+	if secret, ok := obj.(*corev1.Secret); ok && c.staleSecret != nil && key == ctrlruntimeclient.ObjectKeyFromObject(c.staleSecret) && apierrors.IsNotFound(err) {
+		c.staleSecret.DeepCopyInto(secret)
+		return nil
+	}
+	return err
 }
 
 func (c testSeedClient) Create(ctx context.Context, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.CreateOption) error {
@@ -269,6 +335,20 @@ func (c testSeedClient) Create(ctx context.Context, obj ctrlruntimeclient.Object
 		return errors.New("admission refused creation")
 	}
 	return c.Client.Create(ctx, obj, opts...)
+}
+
+func (c testSeedClient) Patch(ctx context.Context, obj ctrlruntimeclient.Object, patch ctrlruntimeclient.Patch, opts ...ctrlruntimeclient.PatchOption) error {
+	if _, ok := obj.(*corev1.Secret); ok && obj.GetName() == c.denyPatch && obj.GetDeletionTimestamp() != nil {
+		return errors.New("admission refused finalizer removal")
+	}
+	return c.Client.Patch(ctx, obj, patch, opts...)
+}
+
+func (c testSeedClient) List(ctx context.Context, list ctrlruntimeclient.ObjectList, opts ...ctrlruntimeclient.ListOption) error {
+	if c.offline {
+		return errors.New("Seed API unavailable")
+	}
+	return c.Client.List(ctx, list, opts...)
 }
 
 const badService = `---
@@ -290,8 +370,9 @@ spec:
       containers: [{name: main, image: example.com/server:v2.0.0}]
 `
 
-func testComponentUpgrade(t *testing.T, master ctrlruntimeclient.Client, remote *seedCluster, seed *kubermaticv1.Seed, component Component, run func() error) {
+func testComponentUpgrade(t *testing.T, r *reconciler, seed *kubermaticv1.Seed, run func() error) {
 	t.Helper()
+	master, remote, component := r.masterClient, r.seeds[seed.Name], &r.components[0]
 	const helper = `---
 apiVersion: apps/v1
 kind: Deployment
@@ -361,6 +442,34 @@ rules: []
 	require.NoError(t, master.Update(ctx, seed))
 	require.ErrorContains(t, run(), "Service example/invalid")
 	require.Equal(t, "v2.0.0", seed.Status.Components[component.Name].Version)
+
+	// until the next rollout starts, the version warning still describes the installed workload
+	warnings := seed.Status.Components[component.Name].Warnings
+	require.NotEmpty(t, warnings)
+	require.Contains(t, warnings[len(warnings)-1].Message, "v2.0.0")
+	custom.Data[manifestsKey] = []byte(strings.Replace(update, "v2.0.0", "v3.0.0", 1))
+	require.NoError(t, master.Update(ctx, custom))
+	idle := component.Busy
+	component.Busy = func(context.Context, ctrlruntimeclient.Client) error {
+		return &NotReadyError{Reason: "Busy", Message: "busy"}
+	}
+	require.NoError(t, run())
+	require.Equal(t, "Busy", seed.Status.Conditions[component.ReadyCondition].Reason)
+	require.Equal(t, warnings, seed.Status.Components[component.Name].Warnings)
+
+	original := r.chartsDirectory
+	r.chartsDirectory = t.TempDir()
+	require.NoError(t, os.CopyFS(r.chartsDirectory, os.DirFS(original)))
+	require.NoError(t, os.WriteFile(filepath.Join(r.chartsDirectory, component.Chart, "values.yaml"), []byte("tag: v2.0.0\n"), 0o600))
+	require.NoError(t, run())
+	r.chartsDirectory = original
+	component.Busy = idle
+	require.Equal(t, "Busy", seed.Status.Conditions[component.ReadyCondition].Reason)
+	installed := seed.Status.Components[component.Name]
+	require.Equal(t, "v2.0.0", installed.Version)
+	require.Equal(t, installed.Version, installed.ShippedVersion)
+	require.Equal(t, warnings[:len(warnings)-1], installed.Warnings)
+
 	delete(seed.Annotations, "example.com/manifest")
 	require.NoError(t, master.Update(ctx, seed))
 	require.NoError(t, run())
@@ -385,32 +494,96 @@ rules: []
 	require.NoError(t, master.Delete(ctx, custom))
 }
 
-func testComponentOwnership(t *testing.T, r *reconciler, seed *kubermaticv1.Seed, run func() error) {
-	const shared = `---
+const sharedRole = `---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata: {name: shared, annotations: {note: private-value}}
 rules: []
 `
+
+func componentWithManifest(t *testing.T, master ctrlruntimeclient.Client, name, content string) (Component, *corev1.Secret) {
+	t.Helper()
+	c := exampleComponent()
+	c.Name, c.Namespace = kubermaticv1.SeedComponentName(name), name
+	c.ReadyCondition = kubermaticv1.SeedConditionType(name + "Ready")
+	c.UsableCondition = kubermaticv1.SeedConditionType(name + "Usable")
+	c.Customization = func(*kubermaticv1.Seed) kubermaticv1.ComponentCustomization {
+		return kubermaticv1.ComponentCustomization{ManifestsSecretRef: &kubermaticv1.SecretNameReference{Name: name}}
+	}
+	input := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}, Data: map[string][]byte{manifestsKey: []byte(content)}}
+	require.NoError(t, master.Create(t.Context(), input))
+	return c, input
+}
+
+func TestInvalidCustomManifest(t *testing.T) {
+	const widget = `---
+apiVersion: example.com/v1
+kind: Widget
+metadata: {name: kept}
+`
+	f := newComponentTest(t)
+	crd := exampleCRD(t)
+	crd.Spec.Versions[0].Schema.OpenAPIV3Schema.Properties = map[string]apiextensionsv1.JSONSchemaProps{
+		"items": {Type: "array", Items: &apiextensionsv1.JSONSchemaPropsOrArray{Schema: &apiextensionsv1.JSONSchemaProps{Type: "string"}}},
+	}
+	raw, err := yaml.Marshal(crd)
+	require.NoError(t, err)
+	content := string(raw) + update + widget
+	c, input := componentWithManifest(t, f.master, "example", content)
+	f.r.components[0] = c
+	f.install(t)
+	installed := f.seed.Status.Components[c.Name]
+	server := &appsv1.Deployment{}
+	serverKey := ctrlruntimeclient.ObjectKey{Namespace: c.Namespace, Name: c.MainContainer.Name}
+	require.NoError(t, f.cluster.Get(t.Context(), serverKey, server))
+	kept := &unstructured.Unstructured{}
+	kept.SetAPIVersion("example.com/v1")
+	kept.SetKind("Widget")
+	widgetKey := ctrlruntimeclient.ObjectKey{Namespace: c.Namespace, Name: "kept"}
+	require.NoError(t, f.cluster.Get(t.Context(), widgetKey, kept))
+	serverVersion, widgetVersion := server.ResourceVersion, kept.GetResourceVersion()
+
+	duplicate := strings.Replace(update, "name: server", "name: server, namespace: example", 1)
+	for _, tc := range []struct {
+		name, extra, reason string
+	}{
+		{"duplicate Deployment", strings.Replace(duplicate, "v2.0.0", "v3.0.0", 1), ReasonResourceOwnershipConflict},
+		{"named Widget with items", "items: []\n", ReasonSecretInvalid},
+		{"named Widget inside a List", `---
+apiVersion: v1
+kind: List
+items:
+- {apiVersion: example.com/v1, kind: Widget, metadata: {name: other}, items: []}
+`, ReasonSecretInvalid},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			input.Data[manifestsKey] = []byte(content + tc.extra)
+			require.NoError(t, f.master.Update(ctx, input))
+			runErr := f.run(t)
+			saved, err := manifest.List(ctx, f.cluster, string(c.Name), testNamespace, false)
+			require.NoError(t, err)
+			require.Len(t, saved, 1)
+			require.Equal(t, installed.ManifestSecretName, saved[0].Secret.Name)
+			require.NoError(t, runErr)
+			require.NoError(t, f.cluster.Get(ctx, widgetKey, kept))
+			require.Equal(t, widgetVersion, kept.GetResourceVersion())
+			require.NoError(t, f.cluster.Get(ctx, serverKey, server))
+			require.Equal(t, serverVersion, server.ResourceVersion)
+			require.Equal(t, tc.reason, f.seed.Status.Conditions[c.ReadyCondition].Reason)
+			require.Equal(t, installed, f.seed.Status.Components[c.Name])
+		})
+	}
+}
+
+func testComponentOwnership(t *testing.T, r *reconciler, seed *kubermaticv1.Seed, run func() error) {
+	const shared = sharedRole
 	ctx := t.Context()
 	cluster := r.seeds[seed.Name].client
 	seed.Annotations = map[string]string{"example.com/enabled": "true"}
 	require.NoError(t, r.masterClient.Update(ctx, seed))
-	newComponent := func(name string) (Component, *corev1.Secret) {
-		t.Helper()
-		c := exampleComponent()
-		c.Name, c.Namespace = kubermaticv1.SeedComponentName(name), name
-		c.ReadyCondition = kubermaticv1.SeedConditionType(name + "Ready")
-		c.UsableCondition = kubermaticv1.SeedConditionType(name + "Usable")
-		c.Customization = func(*kubermaticv1.Seed) kubermaticv1.ComponentCustomization {
-			return kubermaticv1.ComponentCustomization{ManifestsSecretRef: &kubermaticv1.SecretNameReference{Name: name}}
-		}
-		input := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: seed.Namespace}, Data: map[string][]byte{manifestsKey: []byte(shared + update)}}
-		require.NoError(t, r.masterClient.Create(ctx, input))
-		return c, input
-	}
-	a, source := newComponent("alpha")
-	b, input := newComponent("beta")
+	a, source := componentWithManifest(t, r.masterClient, "alpha", shared+update)
+	b, input := componentWithManifest(t, r.masterClient, "beta", shared+update)
 	b.Keep = []schema.GroupKind{{Kind: "Secret"}}
 	enabled := true
 	b.Enabled = func(*kubermaticv1.Seed) bool { return enabled }
@@ -479,6 +652,10 @@ rules: []
 	require.NoError(t, cluster.Get(ctx, serverKey, server))
 	installed := seed.Status.Components[b.Name]
 	require.NotEmpty(t, installed.ManifestSecretName)
+	require.Equal(t, kubermaticv1.SeedComponentManifestCustom, installed.ManifestSource)
+	require.Equal(t, "v1.0.0", installed.ShippedVersion)
+	require.Equal(t, "v2.0.0", installed.Version)
+	require.Equal(t, "example.com/server:"+installed.Version, server.Spec.Template.Spec.Containers[0].Image)
 	version := server.ResourceVersion
 	wrongNamespace := strings.Replace(shared, "name: shared", "name: shared, namespace: beta", 1)
 	setManifest(input, strings.Replace(update, "v2.0.0", "v3.0.0", 1)+wrongNamespace)
@@ -572,9 +749,8 @@ metadata: {name: retained, namespace: beta}
 	// a failed restore leaves a recovery copy and must only stop alpha
 	alphaSecret := inventory(a)[0].Secret
 	require.NoError(t, cluster.Delete(ctx, alphaSecret))
-	gamma, independent := newComponent("gamma")
+	gamma, _ := componentWithManifest(t, r.masterClient, "gamma", update)
 	r.components = append(r.components, gamma)
-	setManifest(independent, update)
 	setManifest(input, shared+update)
 	remote.client = testSeedClient{Client: cluster, denySecret: alphaSecret.Name}
 	require.ErrorContains(t, run(), "admission refused creation")
@@ -594,9 +770,7 @@ metadata: {name: retained, namespace: beta}
 		saved := inventory(c)
 		require.Len(t, saved, 1)
 		secret := saved[0].Secret
-		secret.Finalizers = nil
-		require.NoError(t, cluster.Update(ctx, secret))
-		require.NoError(t, cluster.Delete(ctx, secret))
+		dropInventory(t, cluster, secret)
 		require.NoError(t, cluster.Create(ctx, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: secret.Name, Namespace: secret.Namespace, Labels: secret.Labels}}))
 	}
 	// replacing a damaged Secret can fail after deleting it, leaving no inventory

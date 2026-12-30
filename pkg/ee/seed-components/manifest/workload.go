@@ -54,7 +54,7 @@ type PodSettings struct {
 	NodeSelector      map[string]string
 	Affinity          *corev1.Affinity
 	Tolerations       []corev1.Toleration
-	PriorityClassName string
+	PriorityClassName *string
 }
 
 // Apply changes the workload in the objects.
@@ -65,15 +65,24 @@ func (s PodSettings) Apply(objects []*unstructured.Unstructured) error {
 	}
 
 	settings, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&corev1.PodSpec{
-		NodeSelector:      s.NodeSelector,
-		Affinity:          s.Affinity,
-		Tolerations:       s.Tolerations,
-		PriorityClassName: s.PriorityClassName,
+		NodeSelector: s.NodeSelector,
+		Affinity:     s.Affinity,
+		Tolerations:  s.Tolerations,
 	})
 	if err != nil {
 		return fmt.Errorf("failed to convert settings of %s: %w", s.Name, err)
 	}
-	for _, key := range []string{"nodeSelector", "affinity", "tolerations", "priorityClassName"} {
+	// PodSpec omits empty maps and slices, but an explicit empty setting clears the chart default.
+	if s.NodeSelector != nil && len(s.NodeSelector) == 0 {
+		delete(pod, "nodeSelector")
+	}
+	if s.Tolerations != nil && len(s.Tolerations) == 0 {
+		delete(pod, "tolerations")
+	}
+	if s.PriorityClassName != nil {
+		pod["priorityClassName"] = *s.PriorityClassName
+	}
+	for _, key := range []string{"nodeSelector", "affinity", "tolerations"} {
 		if value, ok := settings[key]; ok {
 			pod[key] = value
 		}
@@ -130,7 +139,7 @@ func (owner Owner) InstalledVersion(ctx context.Context, reader ctrlruntimeclien
 	if err := reader.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(object), current); err != nil {
 		return "", ctrlruntimeclient.IgnoreNotFound(err)
 	}
-	if !owner.applied(current) {
+	if !owner.Applied(current) {
 		return "", nil
 	}
 	for _, container := range podTemplate(current).Spec.Containers {

@@ -38,6 +38,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/utils/ptr"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -48,7 +49,7 @@ type CRDResult struct {
 	// NotReplaced are the CRDs that stay as they are, each with the fields and values that a
 	// replacement would lose.
 	NotReplaced map[string][]string
-	// LeftBehind are the names of the CRDs that the component does not need anymore.
+	// LeftBehind lists CRDs kept after the manifest stopped including them.
 	LeftBehind []string
 }
 
@@ -72,7 +73,7 @@ func SplitCRDs(objects []*unstructured.Unstructured) ([]*apiextensionsv1.CustomR
 
 		crd := &apiextensionsv1.CustomResourceDefinition{}
 		if err := json.Unmarshal(encoded, crd); err != nil {
-			return nil, nil, fmt.Errorf("failed to decode CRD %s: %w", object.GetName(), err)
+			return nil, nil, fmt.Errorf("failed to decode CRD %s", object.GetName())
 		}
 		crds = append(crds, crd)
 	}
@@ -98,7 +99,7 @@ func MissingCRDs(ctx context.Context, client ctrlruntimeclient.Client, names []s
 // ApplyCRDs creates and updates the CRDs of a component. It never deletes a CRD, and does not replace one
 // if that would lose a field or a value. The component can need more CRDs than the ones
 // to apply, and a manifest can have CRDs that the component does not need.
-func ApplyCRDs(ctx context.Context, client ctrlruntimeclient.Client, component string, crds []*apiextensionsv1.CustomResourceDefinition, needed []string) (*CRDResult, error) {
+func ApplyCRDs(ctx context.Context, client ctrlruntimeclient.Client, component string, crds []*apiextensionsv1.CustomResourceDefinition) (*CRDResult, error) {
 	result := &CRDResult{NotReplaced: map[string][]string{}}
 	reconcilers := []reconciling.NamedCustomResourceDefinitionReconcilerFactory{}
 
@@ -107,7 +108,7 @@ func ApplyCRDs(ctx context.Context, client ctrlruntimeclient.Client, component s
 	}
 
 	if err := reconciling.ReconcileCustomResourceDefinitions(ctx, reconcilers, "", client); err != nil {
-		return nil, fmt.Errorf("failed to reconcile CRDs: %w", err)
+		return nil, fmt.Errorf("failed to reconcile CRDs: %s", safeReason(err))
 	}
 
 	for _, crd := range crds {
@@ -121,20 +122,25 @@ func ApplyCRDs(ctx context.Context, client ctrlruntimeclient.Client, component s
 	}
 
 	installed := &apiextensionsv1.CustomResourceDefinitionList{}
-	if err := client.List(ctx, installed, ctrlruntimeclient.MatchingLabels{ComponentLabel: component}); err != nil {
+	if err := client.List(ctx, installed, ctrlruntimeclient.MatchingLabels{crdComponentLabel(component): "true"}); err != nil {
 		return nil, fmt.Errorf("failed to list CRDs: %w", err)
 	}
 	for _, crd := range installed.Items {
 		isApplied := slices.ContainsFunc(crds, func(applied *apiextensionsv1.CustomResourceDefinition) bool {
 			return applied.Name == crd.Name
 		})
-		if !isApplied && !slices.Contains(needed, crd.Name) {
+		if !isApplied {
 			result.LeftBehind = append(result.LeftBehind, crd.Name)
 		}
 	}
 	slices.Sort(result.LeftBehind)
 
 	return result, nil
+}
+
+// shared CRDs need independent labels so components do not overwrite each other.
+func crdComponentLabel(component string) string {
+	return "seed-components.kubermatic.k8c.io/" + component
 }
 
 func crdReconciler(component string, crd *apiextensionsv1.CustomResourceDefinition, notReplaced map[string][]string) reconciling.NamedCustomResourceDefinitionReconcilerFactory {
@@ -146,7 +152,7 @@ func crdReconciler(component string, crd *apiextensionsv1.CustomResourceDefiniti
 			}
 
 			kubernetes.EnsureLabels(existing, crd.Labels)
-			kubernetes.EnsureLabels(existing, map[string]string{ComponentLabel: component})
+			kubernetes.EnsureLabels(existing, map[string]string{crdComponentLabel(component): "true"})
 			kubernetes.EnsureAnnotations(existing, crd.Annotations)
 
 			existing.Spec = *crd.Spec.DeepCopy()
@@ -194,11 +200,34 @@ func lostFields(existing, wanted *apiextensionsv1.JSONSchemaProps, path string) 
 	if wanted == nil {
 		wanted = &apiextensionsv1.JSONSchemaProps{}
 	}
+	if existing.Type != "" && wanted.Type != "" && existing.Type != wanted.Type {
+		return []string{path + " (different type)"}
+	}
+	if existing.Nullable && !wanted.Nullable {
+		return []string{path + " (null no longer allowed)"}
+	}
 	// an open schema still validates the properties it declares
 	open := preservesUnknownFields(wanted)
+	old := ptr.Deref(existing.AdditionalProperties, apiextensionsv1.JSONSchemaPropsOrBool{})
+	nextSchema := ptr.Deref(wanted.AdditionalProperties, apiextensionsv1.JSONSchemaPropsOrBool{}).Schema
 	var lost []string
 	if !open && preservesUnknownFields(existing) {
 		lost = append(lost, path+".*")
+	} else if preservesUnknownFields(existing) || old.Allows {
+		// a newly declared property used to follow the map value schema
+		value := old.Schema
+		if value == nil {
+			value = &apiextensionsv1.JSONSchemaProps{Nullable: true, XPreserveUnknownFields: existing.XPreserveUnknownFields}
+			if nextSchema != nil {
+				lost = append(lost, lostFields(value, nextSchema, path+"[]")...)
+			}
+		}
+		for _, name := range slices.Sorted(maps.Keys(wanted.Properties)) {
+			if _, known := existing.Properties[name]; !known {
+				field := wanted.Properties[name]
+				lost = append(lost, lostFields(value, &field, path+"."+name)...)
+			}
+		}
 	}
 
 	for _, name := range slices.Sorted(maps.Keys(existing.Properties)) {
@@ -214,39 +243,54 @@ func lostFields(existing, wanted *apiextensionsv1.JSONSchemaProps, path string) 
 		lost = append(lost, lostFields(&existingField, &wantedField, fieldPath)...)
 	}
 
-	if existing.Items != nil && (!open || wanted.Items != nil) {
-		var wantedItems *apiextensionsv1.JSONSchemaProps
-		if wanted.Items != nil {
-			wantedItems = wanted.Items.Schema
-		}
-		lost = append(lost, lostFields(existing.Items.Schema, wantedItems, path+"[]")...)
+	if existing.Items != nil || wanted.Items != nil {
+		lost = append(lost, lostFields(itemSchema(existing), itemSchema(wanted), path+"[]")...)
 	}
 
 	if existing.AdditionalProperties != nil && (!open || wanted.AdditionalProperties != nil) {
-		var wantedProperties *apiextensionsv1.JSONSchemaProps
-		if wanted.AdditionalProperties != nil {
-			wantedProperties = wanted.AdditionalProperties.Schema
+		if wanted.AdditionalProperties == nil && old.Allows {
+			lost = append(lost, path+".*")
 		}
-		lost = append(lost, lostFields(existing.AdditionalProperties.Schema, wantedProperties, path+"[]")...)
+		lost = append(lost, lostFields(old.Schema, nextSchema, path+"[]")...)
 	}
 
+	return append(lost, lostEnumValues(existing.Enum, wanted.Enum, path)...)
+}
+
+func lostEnumValues(existing, wanted []apiextensionsv1.JSON, path string) []string {
 	// no enum at all means that every value is allowed
-	if len(wanted.Enum) > 0 {
-		if len(existing.Enum) == 0 {
-			return append(lost, path+" (unrestricted values)")
-		}
-		allowed := map[string]struct{}{}
-		for _, value := range wanted.Enum {
-			allowed[string(value.Raw)] = struct{}{}
-		}
-		for _, value := range existing.Enum {
-			if _, ok := allowed[string(value.Raw)]; !ok {
-				lost = append(lost, path+"="+string(value.Raw))
-			}
+	if len(wanted) == 0 {
+		return nil
+	}
+	if len(existing) == 0 {
+		return []string{path + " (unrestricted values)"}
+	}
+	allowed := map[string]struct{}{}
+	for _, value := range wanted {
+		allowed[string(value.Raw)] = struct{}{}
+	}
+	var lost []string
+	for _, value := range existing {
+		if _, ok := allowed[string(value.Raw)]; !ok {
+			lost = append(lost, path+"="+string(value.Raw))
 		}
 	}
 
 	return lost
+}
+
+func itemSchema(schema *apiextensionsv1.JSONSchemaProps) *apiextensionsv1.JSONSchemaProps {
+	var item *apiextensionsv1.JSONSchemaProps
+	if schema.Items != nil {
+		item = schema.Items.Schema
+	}
+	if !preservesUnknownFields(schema) {
+		return item
+	}
+	// list items inherit preservation until a property or map value declares its own schema
+	inherited := ptr.Deref(item, apiextensionsv1.JSONSchemaProps{})
+	inherited.XPreserveUnknownFields = schema.XPreserveUnknownFields
+	return &inherited
 }
 
 func preservesUnknownFields(schema *apiextensionsv1.JSONSchemaProps) bool {

@@ -231,14 +231,13 @@ func (r *reconciler) renderChart(
 
 	kkpValues, err := component.Values(input)
 	if err != nil {
-		var notReady *NotReadyError
-		if errors.As(err, &notReady) && valuesSecret != nil {
-			return &NotReadyError{Reason: notReady.Reason, Message: fmt.Sprintf("%s. See %s", notReady.Message, wanted.customSource)}
-		}
-		return err
+		return input.failure(err, "failed to prepare chart values", wanted.customSource)
 	}
 	values, err := kkpValues.Merge(input.CustomValues)
 	if err != nil {
+		if valuesSecret == nil {
+			return input.failure(err, "failed to merge chart values", "")
+		}
 		return invalidKey(valuesSecret, valuesKey, err)
 	}
 	for _, path := range kkpValues.Ignored(ch, input.CustomValues) {
@@ -255,10 +254,11 @@ func (r *reconciler) renderChart(
 	}
 	rendered, err := manifest.Render(ch, string(component.Name), component.Namespace, values, capabilities)
 	if err != nil {
+		safe := manifest.SafeRenderError(err)
 		if valuesSecret != nil {
-			return invalidKey(valuesSecret, valuesKey, manifest.SafeRenderError(err))
+			return invalidKey(valuesSecret, valuesKey, safe)
 		}
-		return err
+		return input.failure(err, safe.Error(), "")
 	}
 	if err := validateWorkload(component, rendered); err != nil {
 		if valuesSecret != nil {
@@ -274,7 +274,7 @@ func (r *reconciler) renderChart(
 
 	extraObjects, err := component.Objects(input)
 	if err != nil {
-		return err
+		return input.failure(err, "failed to prepare component objects", wanted.customSource)
 	}
 	if config.Spec.ImagePullSecret != "" {
 		pullSecret, err := pullSecret(config, component.Namespace)
@@ -295,6 +295,24 @@ func (r *reconciler) renderChart(
 	wanted.objects = append(wanted.objects, rendered...)
 
 	return nil
+}
+
+// only NotReadyError is safe to show. Even a wrapper around it can contain Secret data.
+func (in *Input) failure(err error, message, source string) error {
+	var notReady *NotReadyError
+	if errors.As(err, &notReady) {
+		if source == "" {
+			return notReady
+		}
+		return &NotReadyError{Reason: notReady.Reason, Message: fmt.Sprintf("%s. See %s", notReady.Message, source)}
+	}
+	if source != "" {
+		return fmt.Errorf("%s. Check %s", message, source)
+	}
+	if len(in.Secrets) > 0 {
+		return fmt.Errorf("%s. Check Secrets: %s", message, strings.Join(slices.Sorted(maps.Keys(in.Secrets)), ", "))
+	}
+	return errors.New(message)
 }
 
 func hasValue(values chartutil.Values, path string) bool {
@@ -418,7 +436,7 @@ func crdWarnings(component Component, wanted *wantedManifest, result *manifest.C
 	for _, name := range result.LeftBehind {
 		warnings = append(warnings, kubermaticv1.SeedComponentWarning{
 			Reason:  kubermaticv1.SeedComponentCRDLeftBehind,
-			Message: fmt.Sprintf("The component %s does not need the CRD %s anymore. KKP keeps it, because Kubernetes deletes all objects of this kind together with the CRD", component.Name, name),
+			Message: fmt.Sprintf("The manifest for %s no longer includes the CRD %s. KKP keeps it because deleting it would delete all objects of this kind", component.Name, name),
 		})
 	}
 

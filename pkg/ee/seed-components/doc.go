@@ -26,4 +26,10 @@
 // clusters. It reads the settings from the Seed and from Secrets on the master cluster, renders a Helm
 // chart from the KKP image and applies the result on the Seed cluster. It never uses the copy of the Seed
 // on the Seed cluster.
+//
+// Keep charts under charts/ so the operator image includes them in /opt/charts.
+// To retire a component, make Enabled return false and keep the component registered
+// until all Seeds finish cleanup. Cleanup needs its Busy check and retention rules.
+// If KKP loses access to a Seed during deletion, restore its kubeconfig and API access.
+// Removing the finalizer by hand can leave workloads, credentials and privileges behind.
 package seedcomponents

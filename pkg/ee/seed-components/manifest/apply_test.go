@@ -194,11 +194,11 @@ func TestOwnership(t *testing.T) {
 			if tc.change != nil {
 				tc.change(other)
 			}
-			objects := []*unstructured.Unstructured{other, other}
+			objects := []*unstructured.Unstructured{other}
 			ownership := NewOwnership()
-			ownership.Add("alpha", []Saved{{Objects: []*unstructured.Unstructured{object}}}, nil, nil, false)
-			ownership.Add("beta", nil, objects, []schema.GroupKind{other.GroupVersionKind().GroupKind()}, false)
-			conflict, err := ownership.Conflict(t.Context(), nil, "beta", objects)
+			ownership.Add("alpha", []Saved{{Objects: []*unstructured.Unstructured{object}}}, nil)
+			ownership.Add("beta", nil, objects)
+			conflict, err := ownership.Conflict(t.Context(), ctrlruntimefakeclient.NewClientBuilder().Build(), "beta", objects)
 			require.NoError(t, err)
 			require.Equal(t, tc.conflict, conflict != "")
 		})
@@ -213,8 +213,8 @@ func TestUnreadableInventory(t *testing.T) {
 	_, err = Owner("alpha").Apply(ctx, client, objects)
 	require.NoError(t, err)
 	ownership := NewOwnership()
-	ownership.Add("alpha", []Saved{{Err: errors.New("invalid inventory")}}, nil, nil, false)
-	ownership.Add("beta", nil, objects, nil, false)
+	ownership.Add("alpha", []Saved{{Err: errors.New("invalid inventory")}}, nil)
+	ownership.Add("beta", nil, objects)
 	conflict, err := ownership.Conflict(ctx, client, "beta", objects)
 	require.NoError(t, err)
 	require.Contains(t, conflict, "alpha")

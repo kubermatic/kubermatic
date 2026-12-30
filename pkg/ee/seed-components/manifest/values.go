@@ -134,8 +134,18 @@ func (l *ListAddition) addTo(values map[string]any) error {
 	path := strings.Split(l.Path, ".")
 	parent := values
 	for _, key := range path[:len(path)-1] {
-		// the defaults of KKP contain this table
-		parent = parent[key].(map[string]any)
+		table, ok := parent[key].(map[string]any)
+		if !ok && parent[key] != nil {
+			return fmt.Errorf("the parent of %s must be a table", l.Path)
+		}
+		// the customer and the merged values can still share this table
+		if table == nil {
+			table = map[string]any{}
+		} else {
+			table = maps.Clone(table)
+		}
+		parent[key] = table
+		parent = table
 	}
 	key := path[len(path)-1]
 
@@ -172,13 +182,32 @@ func entryName(entry any) string {
 	return name
 }
 
-// Ignored returns the paths of the customer's values that have no effect: keys that the chart does not know,
-// and values that KKP replaces.
+// Ignored reports required overrides and keys misplaced outside a dependency.
 func (v *Values) Ignored(ch *chart.Chart, custom map[string]any) []string {
-	ignored := append(unknownKeys(ch, custom, ""), replaced(custom, v.Required, "")...)
+	ignored := replaced(custom, v.Required, "")
+	// only a wrapper without templates is known not to read undeclared keys itself
+	if len(ch.Templates) == 0 && len(ch.Dependencies()) > 0 {
+		unknown := maps.Clone(custom)
+		delete(unknown, chartutil.GlobalKey)
+		delete(unknown, "tags")
+		for key := range ch.Values {
+			delete(unknown, key)
+		}
+		for _, dep := range ch.Dependencies() {
+			delete(unknown, dep.Name())
+		}
+		for _, dep := range ch.Metadata.Dependencies {
+			delete(unknown, dep.Alias)
+			for _, path := range strings.Split(dep.Condition, ",") {
+				key, _, _ := strings.Cut(strings.TrimSpace(path), ".")
+				delete(unknown, key)
+			}
+		}
+		ignored = slices.AppendSeq(ignored, maps.Keys(unknown))
+	}
 	slices.Sort(ignored)
 
-	return ignored
+	return slices.Compact(ignored)
 }
 
 func replaced(custom, required map[string]any, path string) []string {
@@ -201,64 +230,9 @@ func replaced(custom, required map[string]any, path string) []string {
 	return paths
 }
 
-func unknownKeys(ch *chart.Chart, values map[string]any, path string) []string {
-	var templates strings.Builder
-	for _, template := range ch.Templates {
-		templates.Write(template.Data)
-	}
-
-	var unknown []string
-	own := maps.Clone(values)
-	delete(own, chartutil.GlobalKey)
-	for _, dependency := range ch.Dependencies() {
-		if table, ok := own[dependency.Name()].(map[string]any); ok {
-			unknown = append(unknown, unknownKeys(dependency, table, path+dependency.Name()+".")...)
-		}
-		delete(own, dependency.Name())
-	}
-
-	for _, key := range unknownFields(own, ch.Values, templates.String(), "") {
-		unknown = append(unknown, path+key)
-	}
-
-	return unknown
-}
-
-// unknownFields looks for each key in the default values and in the templates. Charts do not list all their
-// values in the defaults, and the content of some tables is free, for example annotations.
-func unknownFields(values, defaults map[string]any, templates, path string) []string {
-	var unknown []string
-	for key, value := range values {
-		keyPath := path + key
-		expression := `\.Values\.` + regexp.QuoteMeta(keyPath)
-		usedInside := regexp.MustCompile(expression + `\.\w`).MatchString(templates)
-
-		defaultValue, hasDefault := defaults[key]
-		if !hasDefault && !usedInside && !regexp.MustCompile(expression+`\b`).MatchString(templates) {
-			unknown = append(unknown, keyPath)
-			continue
-		}
-
-		table, isTable := value.(map[string]any)
-		defaultTable, _ := defaultValue.(map[string]any)
-		if !isTable || (len(defaultTable) == 0 && !usedInside) {
-			continue
-		}
-
-		// the template writes the complete table, directly or as the content of a "with" block
-		usedAsWhole := regexp.MustCompile(`(toYaml|range [^}]*) ?` + expression + `[ )]|` +
-			`with ` + expression + ` ?-?\}\}[^{]*\{\{-? ?(toYaml \.|\. \|)`)
-		if !usedAsWhole.MatchString(templates) {
-			unknown = append(unknown, unknownFields(table, defaultTable, templates, keyPath+".")...)
-		}
-	}
-
-	return unknown
-}
-
 var (
 	linePattern     = regexp.MustCompile(`\bline \d+`)
-	templatePattern = regexp.MustCompile(`templates/[\w./-]+(:\d+)?`)
+	templatePattern = regexp.MustCompile(`^failed to render chart [\w.-]+: (?:template: |(?:execution|parse) error at \()[\w./-]+/(templates/[\w./-]+:\d+)`)
 )
 
 // safeParseError keeps only the line number of an error, because parsers quote the content.
@@ -272,8 +246,8 @@ func safeParseError(err error) error {
 
 // SafeRenderError keeps only the place in the chart of an error from Render, because Helm quotes values.
 func SafeRenderError(err error) error {
-	if template := templatePattern.FindString(err.Error()); template != "" {
-		return fmt.Errorf("Helm cannot render %s with these values", template)
+	if match := templatePattern.FindStringSubmatch(err.Error()); match != nil {
+		return fmt.Errorf("Helm cannot render %s with these values", match[1])
 	}
 
 	return errors.New("Helm cannot render the chart with these values")

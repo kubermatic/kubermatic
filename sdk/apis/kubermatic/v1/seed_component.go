@@ -60,7 +60,9 @@ type SeedComponentStatus struct {
 	// +optional
 	ManifestSecretName string `json:"manifestSecretName,omitempty"`
 
-	// ManifestSource tells where the installed manifest comes from.
+	// ManifestSource tells where the installed manifest comes from. Chart uses the KKP chart
+	// with the Seed settings. ChartWithValues also uses values from a Secret. Custom uses
+	// a complete manifest from a Secret that KKP leaves unchanged.
 	// +optional
 	ManifestSource SeedComponentManifestSource `json:"manifestSource,omitempty"`
 

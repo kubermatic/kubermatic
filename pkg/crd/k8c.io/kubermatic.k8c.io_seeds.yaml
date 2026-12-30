@@ -4514,7 +4514,10 @@ spec:
                           the KKP namespace on the Seed cluster.
                         type: string
                       manifestSource:
-                        description: ManifestSource tells where the installed manifest comes from.
+                        description: |-
+                          ManifestSource tells where the installed manifest comes from. Chart uses the KKP chart
+                          with the Seed settings. ChartWithValues also uses values from a Secret. Custom uses
+                          a complete manifest from a Secret that KKP leaves unchanged.
                         enum:
                           - Chart
                           - ChartWithValues
