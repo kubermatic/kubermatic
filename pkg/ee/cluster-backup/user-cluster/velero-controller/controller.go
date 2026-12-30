@@ -35,6 +35,7 @@ import (
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/controller/util"
 	"k8c.io/kubermatic/v2/pkg/controller/util/predicate"
+	"k8c.io/kubermatic/v2/pkg/ee/cluster-backup/master/storage-location-controller/backupstore/aws"
 	userclusterresources "k8c.io/kubermatic/v2/pkg/ee/cluster-backup/user-cluster/velero-controller/resources"
 	"k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/resources"
@@ -174,21 +175,45 @@ func (r *reconciler) reconcile(ctx context.Context, cluster *kubermaticv1.Cluste
 		return nil, nil
 	}
 
-	cbsl := &kubermaticv1.ClusterBackupStorageLocation{}
-	key := types.NamespacedName{Namespace: resources.KubermaticNamespace, Name: cluster.Spec.BackupConfig.BackupStorageLocation.Name}
-	if err := r.seedClient.Get(ctx, key, cbsl); err != nil {
-		return nil, fmt.Errorf("failed to get ClusterBackupStorageLocation %v: %w", key, err)
+	cbsl, credentials, sourceErr := r.getBackupSource(ctx, cluster)
+	// an installed Velero must be updated even if its CBSL or credentials are missing
+	if _, installed := cluster.Labels[componentsInstalledLabel]; sourceErr != nil && !installed {
+		return nil, sourceErr
 	}
 
-	if !inSameProject(cluster, cbsl) {
-		return nil, fmt.Errorf("unable to use ClusterBackupStorageLocation %q: cluster and CBSL must belong to the same project", cbsl.Name)
-	}
-
-	if err := r.ensureUserClusterResources(ctx, cluster, cbsl); err != nil {
+	if err := r.ensureUserClusterResources(ctx, cluster, cbsl, credentials); err != nil {
 		return nil, fmt.Errorf("failed to ensure user-cluster resources: %w", err)
 	}
 
-	return nil, nil
+	return nil, sourceErr
+}
+
+func (r *reconciler) getBackupSource(ctx context.Context, cluster *kubermaticv1.Cluster) (*kubermaticv1.ClusterBackupStorageLocation, *corev1.Secret, error) {
+	cbsl := &kubermaticv1.ClusterBackupStorageLocation{}
+	key := types.NamespacedName{Namespace: resources.KubermaticNamespace, Name: cluster.Spec.BackupConfig.BackupStorageLocation.Name}
+	if err := r.seedClient.Get(ctx, key, cbsl); err != nil {
+		return nil, nil, fmt.Errorf("failed to get ClusterBackupStorageLocation %v: %w", key, err)
+	}
+
+	if !inSameProject(cluster, cbsl) {
+		return nil, nil, fmt.Errorf("unable to use ClusterBackupStorageLocation %q: cluster and CBSL must belong to the same project", cbsl.Name)
+	}
+
+	if cbsl.Spec.Credential == nil {
+		return nil, nil, fmt.Errorf("ClusterBackupStorageLocation %q has no credential Secret configured", cbsl.Name)
+	}
+
+	key.Name = cbsl.Spec.Credential.Name
+	credentials := &corev1.Secret{}
+	if err := r.seedClient.Get(ctx, key, credentials); err != nil {
+		return nil, nil, fmt.Errorf("failed to get backup destination credentials Secret %v: %w", key, err)
+	}
+
+	if len(credentials.Data[aws.AccessKeyIDKeyName]) == 0 || len(credentials.Data[aws.SecretAccessKeyName]) == 0 {
+		return nil, nil, fmt.Errorf("backup destination credentials Secret %v must contain %q and %q", key, aws.AccessKeyIDKeyName, aws.SecretAccessKeyName)
+	}
+
+	return cbsl, credentials, nil
 }
 
 func addManagedByLabel(create reconciling.ObjectReconciler) reconciling.ObjectReconciler {
@@ -206,7 +231,9 @@ func addManagedByLabel(create reconciling.ObjectReconciler) reconciling.ObjectRe
 	}
 }
 
-func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *kubermaticv1.Cluster, cbsl *kubermaticv1.ClusterBackupStorageLocation) error {
+// ensureUserClusterResources leaves the credentials and the BackupStorageLocation in the user cluster
+// as they are if cbsl and credentials are nil.
+func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *kubermaticv1.Cluster, cbsl *kubermaticv1.ClusterBackupStorageLocation, credentials *corev1.Secret) error {
 	// mark the cluster so we can clean it up when necessary
 	if _, ok := cluster.Labels[componentsInstalledLabel]; !ok {
 		err := r.patchCluster(ctx, cluster, func(c *kubermaticv1.Cluster) {
@@ -215,12 +242,6 @@ func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *ku
 		if err != nil {
 			return fmt.Errorf("failed to mark cluster: %w", err)
 		}
-	}
-
-	key := types.NamespacedName{Name: cbsl.Spec.Credential.Name, Namespace: resources.KubermaticNamespace}
-	credentials := &corev1.Secret{}
-	if err := r.seedClient.Get(ctx, key, credentials); err != nil {
-		return fmt.Errorf("failed to get backup destination credentials secret: %w", err)
 	}
 
 	data := resources.NewTemplateDataBuilder().
@@ -256,8 +277,9 @@ func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *ku
 		return fmt.Errorf("failed to reconcile Velero ClusterRoleBinding: %w", err)
 	}
 
-	secretReconcilers := []reconciling.NamedSecretReconcilerFactory{
-		userclusterresources.SecretReconciler(credentials),
+	secretReconcilers := []reconciling.NamedSecretReconcilerFactory{}
+	if credentials != nil {
+		secretReconcilers = append(secretReconcilers, userclusterresources.SecretReconciler(credentials))
 	}
 	if err := reconciling.ReconcileSecrets(ctx, secretReconcilers, resources.ClusterBackupNamespaceName, r.userClient, addManagedByLabel); err != nil {
 		return fmt.Errorf("failed to reconcile Velero cloud credentials: %w", err)
@@ -290,8 +312,9 @@ func (r *reconciler) ensureUserClusterResources(ctx context.Context, cluster *ku
 		return fmt.Errorf("failed to reconcile Velero CRDs: %w", err)
 	}
 
-	bslReconcilers := []kkpreconciling.NamedBackupStorageLocationReconcilerFactory{
-		userclusterresources.BSLReconciler(cluster, cbsl),
+	bslReconcilers := []kkpreconciling.NamedBackupStorageLocationReconcilerFactory{}
+	if cbsl != nil {
+		bslReconcilers = append(bslReconcilers, userclusterresources.BSLReconciler(cluster, cbsl))
 	}
 	if err := kkpreconciling.ReconcileBackupStorageLocations(ctx, bslReconcilers, resources.ClusterBackupNamespaceName, r.userClient, addManagedByLabel); err != nil {
 		return fmt.Errorf("failed to reconcile Velero BSL: %w", err)
