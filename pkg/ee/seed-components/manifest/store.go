@@ -103,9 +103,10 @@ func secretName(component string, content []byte) string {
 }
 
 // Save creates the Secret. A Secret with the same name and other content is replaced.
-func Save(ctx context.Context, client ctrlruntimeclient.Client, secret *corev1.Secret) error {
+// The reader must not use the cache, because the cache can still show a Secret that was already deleted.
+func Save(ctx context.Context, client ctrlruntimeclient.Client, reader ctrlruntimeclient.Reader, secret *corev1.Secret) error {
 	existing := &corev1.Secret{}
-	err := client.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(secret), existing)
+	err := reader.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(secret), existing)
 	switch {
 	case apierrors.IsNotFound(err):
 		return create(ctx, client, secret)
@@ -122,11 +123,13 @@ func Save(ctx context.Context, client ctrlruntimeclient.Client, secret *corev1.S
 	updated := existing.DeepCopy()
 	kubernetes.EnsureLabels(updated, secret.Labels)
 	kubernetes.AddFinalizer(updated, secret.Finalizers...)
-	if equality.Semantic.DeepEqual(existing, updated) {
-		return nil
+	if !equality.Semantic.DeepEqual(existing, updated) {
+		if err := client.Update(ctx, updated); err != nil {
+			return err
+		}
 	}
 
-	return client.Update(ctx, updated)
+	return waitForCache(ctx, client, updated)
 }
 
 func create(ctx context.Context, client ctrlruntimeclient.Client, secret *corev1.Secret) error {
@@ -135,7 +138,13 @@ func create(ctx context.Context, client ctrlruntimeclient.Client, secret *corev1
 		return fmt.Errorf("failed to save the manifest in Secret %s: %s", key, safeReason(err))
 	}
 
-	// the next read must not return a Secret with the same name that was deleted before
+	return waitForCache(ctx, client, secret)
+}
+
+// waitForCache makes sure that the next List contains the Secret, and not one with the same name that was
+// deleted before.
+func waitForCache(ctx context.Context, client ctrlruntimeclient.Client, secret *corev1.Secret) error {
+	key := ctrlruntimeclient.ObjectKeyFromObject(secret)
 	err := wait.PollUntilContextTimeout(ctx, 10*time.Millisecond, 10*time.Second, true, func(ctx context.Context) (bool, error) {
 		current := &corev1.Secret{}
 		err := client.Get(ctx, key, current)

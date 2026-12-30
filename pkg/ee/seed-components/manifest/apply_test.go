@@ -62,7 +62,7 @@ func TestErrorsDoNotContainValues(t *testing.T) {
 	secret.SetName("keys")
 
 	_, applyErr := Owner("server").Apply(t.Context(), client, []*unstructured.Unstructured{secret})
-	saveErr := Save(t.Context(), client, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "kubermatic", Name: "manifest"}})
+	saveErr := Save(t.Context(), client, client, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Namespace: "kubermatic", Name: "manifest"}})
 
 	for name, err := range map[string]error{"example/keys": applyErr, "kubermatic/manifest": saveErr} {
 		if err == nil {

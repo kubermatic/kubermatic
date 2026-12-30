@@ -262,7 +262,11 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 	if err != nil {
 		return err
 	}
-	if err := manifest.Save(ctx, cluster.client, secret); err != nil {
+
+	// read this Secret directly because the cache can still show it after deletion.
+	// If Save skips recreating it, KKP can allow an unintended downgrade or leave resources behind.
+	// Use the cached client elsewhere unless a test shows why a direct read is necessary.
+	if err := manifest.Save(ctx, cluster.client, cluster.manager.GetAPIReader(), secret); err != nil {
 		return err
 	}
 

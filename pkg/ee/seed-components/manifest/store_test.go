@@ -32,7 +32,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlruntimefakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -138,4 +140,74 @@ metadata: {name: owned, namespace: server}
 	secrets := &corev1.SecretList{}
 	require.NoError(t, client.List(ctx, secrets))
 	require.Len(t, secrets.Items, 1)
+}
+
+func TestSaveWithOldCache(t *testing.T) {
+	newManifest := func(uid types.UID) *corev1.Secret {
+		secret, err := NewSecret("server", "kubermatic", nil)
+		require.NoError(t, err)
+		secret.UID = uid
+		return secret
+	}
+
+	testCases := []struct {
+		name   string
+		live   *corev1.Secret
+		cached *corev1.Secret
+	}{
+		{
+			name:   "cache still has the deleted Secret",
+			cached: newManifest("deleted"),
+		},
+		{
+			name: "cache does not have the Secret yet",
+			live: newManifest("live"),
+		},
+		{
+			name:   "cache has an older Secret with the same name",
+			live:   newManifest("live"),
+			cached: newManifest("deleted"),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			builder := ctrlruntimefakeclient.NewClientBuilder()
+			if tc.live != nil {
+				builder = builder.WithObjects(tc.live)
+			}
+			live := builder.Build()
+
+			// the cache is old for the first two reads
+			reads := 0
+			cached := interceptor.NewClient(live, interceptor.Funcs{
+				Create: func(ctx context.Context, c ctrlruntimeclient.WithWatch, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.CreateOption) error {
+					obj.SetUID("created")
+					return c.Create(ctx, obj, opts...)
+				},
+				Get: func(ctx context.Context, c ctrlruntimeclient.WithWatch, key ctrlruntimeclient.ObjectKey, obj ctrlruntimeclient.Object, opts ...ctrlruntimeclient.GetOption) error {
+					reads++
+					if reads > 2 {
+						return c.Get(ctx, key, obj, opts...)
+					}
+					if tc.cached == nil {
+						return apierrors.NewNotFound(corev1.Resource("secrets"), key.Name)
+					}
+					tc.cached.DeepCopyInto(obj.(*corev1.Secret))
+					return nil
+				},
+			})
+
+			secret := newManifest("")
+			require.NoError(t, Save(ctx, cached, live, secret))
+
+			key := ctrlruntimeclient.ObjectKeyFromObject(secret)
+			inAPI, inCache := &corev1.Secret{}, &corev1.Secret{}
+			require.NoError(t, live.Get(ctx, key, inAPI))
+			require.Equal(t, 3, reads, "Save should wait for the cache")
+			require.NoError(t, cached.Get(ctx, key, inCache))
+			require.Equal(t, inAPI.UID, inCache.UID)
+		})
+	}
 }
