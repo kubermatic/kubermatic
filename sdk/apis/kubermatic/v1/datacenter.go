@@ -252,6 +252,10 @@ type SeedStatus struct {
 	// between controllers or between controllers and the API.
 	// +optional
 	Conditions map[SeedConditionType]SeedCondition `json:"conditions,omitempty"`
+
+	// Components contains the status of each component that KKP installs on the seed cluster.
+	// +optional
+	Components map[SeedComponentName]SeedComponentStatus `json:"components,omitempty"`
 }
 
 // SeedVersionsStatus contains information regarding versions of components in the cluster

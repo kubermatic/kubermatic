@@ -4504,6 +4504,54 @@ spec:
                   description: Clusters is the total number of user clusters that exist on this seed.
                   minimum: 0
                   type: integer
+                components:
+                  additionalProperties:
+                    description: SeedComponentStatus describes a component that KKP installs on a Seed cluster.
+                    properties:
+                      manifestSecretName:
+                        description: |-
+                          ManifestSecretName is the name of the Secret with the manifest that KKP installed. It is in
+                          the KKP namespace on the Seed cluster.
+                        type: string
+                      manifestSource:
+                        description: |-
+                          ManifestSource tells where the installed manifest comes from. Chart uses the KKP chart
+                          with the Seed settings. ChartWithValues also uses values from a Secret. Custom uses
+                          a complete manifest from a Secret that KKP leaves unchanged.
+                        enum:
+                          - Chart
+                          - ChartWithValues
+                          - Custom
+                        type: string
+                      observedGeneration:
+                        description: ObservedGeneration is the generation of the Seed that this status is based on.
+                        format: int64
+                        type: integer
+                      shippedVersion:
+                        description: ShippedVersion is the version that belongs to this version of KKP.
+                        type: string
+                      version:
+                        description: Version is the installed version, or "unknown" if the image has no tag.
+                        type: string
+                      warnings:
+                        description: Warnings are problems that do not stop the component.
+                        items:
+                          description: SeedComponentWarning is a problem that does not stop a component.
+                          properties:
+                            message:
+                              description: Message describes the problem and what to do.
+                              type: string
+                            reason:
+                              description: Reason is a short, machine readable name of the problem.
+                              type: string
+                          required:
+                            - message
+                            - reason
+                          type: object
+                        type: array
+                    type: object
+                  description: Components contains the status of each component that KKP installs on the seed cluster.
+                  type: object
                 conditions:
                   additionalProperties:
                     properties:
