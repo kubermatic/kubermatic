@@ -44,6 +44,7 @@ func CreateSnapshot(ctx context.Context, log *zap.SugaredLogger, etcdConfig clie
 		if _, err := snapv3.Save(ctx, etcdConfig, opt.File); err != nil {
 			return err
 		}
+		return nil
 	}
 
 	tmpFile := opt.File + ".tmp"
