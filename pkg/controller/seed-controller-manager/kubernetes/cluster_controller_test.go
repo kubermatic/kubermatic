@@ -352,3 +352,33 @@ func oidcIssuerLoadBalancerService() *corev1.Service {
 		},
 	}
 }
+
+func TestSeedClusterSettingsPredicateSecureBootEnforcement(t *testing.T) {
+	seed := func(enforcement kubermaticv1.KubeVirtSecureBootEnforcement) *kubermaticv1.Seed {
+		return &kubermaticv1.Seed{Spec: kubermaticv1.SeedSpec{Datacenters: map[string]kubermaticv1.Datacenter{
+			"kubevirt": {Spec: kubermaticv1.DatacenterSpec{Kubevirt: &kubermaticv1.DatacenterSpecKubevirt{SecureBootEnforcement: enforcement}}},
+			"aws":      {Spec: kubermaticv1.DatacenterSpec{AWS: &kubermaticv1.DatacenterSpecAWS{}}},
+		}}}
+	}
+	const (
+		audit   = kubermaticv1.KubeVirtSecureBootEnforcementAudit
+		enforce = kubermaticv1.KubeVirtSecureBootEnforcementEnforce
+	)
+
+	testcases := []struct {
+		name     string
+		from, to kubermaticv1.KubeVirtSecureBootEnforcement
+		want     bool
+	}{
+		{name: "turned on", from: "", to: enforce, want: true},
+		{name: "mode changed", from: audit, to: enforce, want: true},
+		{name: "turned off", from: enforce, to: "", want: true},
+		{name: "unchanged", from: enforce, to: enforce, want: false},
+	}
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := seedClusterSettingsPredicate().Update(event.UpdateEvent{ObjectOld: seed(tc.from), ObjectNew: seed(tc.to)})
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

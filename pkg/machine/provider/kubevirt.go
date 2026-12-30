@@ -25,6 +25,7 @@ import (
 	kubevirtcorev1 "kubevirt.io/api/core/v1"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
+	"k8c.io/kubermatic/v2/pkg/machine/secureboot"
 	"k8c.io/machine-controller/sdk/cloudprovider/kubevirt"
 	"k8c.io/machine-controller/sdk/providerconfig"
 )
@@ -86,7 +87,7 @@ func (b *kubevirtConfig) WithInstancetype(name string) *kubevirtConfig {
 	return b
 }
 
-func CompleteKubevirtProviderSpec(config *kubevirt.RawConfig, cluster *kubermaticv1.Cluster, datacenter *kubermaticv1.DatacenterSpecKubevirt) (*kubevirt.RawConfig, error) {
+func CompleteKubevirtProviderSpec(config *kubevirt.RawConfig, cluster *kubermaticv1.Cluster, datacenter *kubermaticv1.DatacenterSpecKubevirt, os providerconfig.OperatingSystem) (*kubevirt.RawConfig, error) {
 	if cluster != nil && cluster.Spec.Cloud.Kubevirt == nil {
 		return nil, fmt.Errorf("cannot use cluster to create Kubevirt cloud spec as cluster uses %q", cluster.Spec.Cloud.ProviderName)
 	}
@@ -132,6 +133,17 @@ func CompleteKubevirtProviderSpec(config *kubevirt.RawConfig, cluster *kubermati
 		}
 		config.ClusterName = providerconfig.ConfigVarString{Value: cluster.Name}
 		config.VirtualMachine.Template.PrimaryDisk.OsImage.Value = extractKubeVirtOsImageURLOrDataVolumeNsName(kubeVirtInfraNamespace, config.VirtualMachine.Template.PrimaryDisk.OsImage.Value)
+	}
+
+	// the initial MachineDeployment can be created before the user-cluster-controller-manager has
+	// installed the Secure Boot defaulting webhook, so it gets the same default here
+	var enforcement kubermaticv1.KubeVirtSecureBootEnforcement
+	if datacenter != nil {
+		enforcement = datacenter.SecureBootEnforcement
+	}
+	spec := secureboot.Spec{KubeVirt: true, BootMode: config.VirtualMachine.BootMode, OperatingSystem: os}
+	if secureboot.PolicyFor(cluster, enforcement).NeedsDefault(spec) {
+		config.VirtualMachine.BootMode = kubevirt.BootModeUEFISecureBoot
 	}
 
 	return config, nil

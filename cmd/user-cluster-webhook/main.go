@@ -34,6 +34,7 @@ import (
 	applicationinstallationvalidation "k8c.io/kubermatic/v2/pkg/webhook/application/applicationinstallation/validation"
 	machinemutation "k8c.io/kubermatic/v2/pkg/webhook/machine/mutation"
 	machinevalidation "k8c.io/kubermatic/v2/pkg/webhook/machine/validation"
+	machinedeploymentsecureboot "k8c.io/kubermatic/v2/pkg/webhook/machinedeployment/secureboot"
 	clusterv1alpha1 "k8c.io/machine-controller/sdk/apis/cluster/v1alpha1"
 
 	"k8s.io/apimachinery/pkg/runtime"
@@ -150,6 +151,17 @@ func main() {
 		WithValidatorCustomPath(resources.MachineAcceleratorFootprintValidatingWebhookPath).
 		Complete(); err != nil {
 		log.Fatalw("Failed to setup Machine accelerator footprint webhooks", zap.Error(err))
+	}
+
+	// the user-cluster-controller-manager installs the MachineDeployment Secure Boot webhook
+	// configurations only while the policy is active; inactive handlers allow everything
+	if err := builder.WebhookManagedBy(userMgr, &clusterv1alpha1.MachineDeployment{}).
+		WithDefaulter(machinedeploymentsecureboot.NewMutator(options.secureBootPolicy)).
+		WithValidator(machinedeploymentsecureboot.NewValidator(options.secureBootPolicy)).
+		WithDefaulterCustomPath(resources.MachineDeploymentSecureBootMutatingWebhookPath).
+		WithValidatorCustomPath(resources.MachineDeploymentSecureBootValidatingWebhookPath).
+		Complete(); err != nil {
+		log.Fatalw("Failed to setup MachineDeployment Secure Boot webhooks", zap.Error(err))
 	}
 
 	// /////////////////////////////////////////

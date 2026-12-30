@@ -38,6 +38,7 @@ import (
 	constraintsyncer "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/constraint-syncer"
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/flatcar"
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/ipam"
+	kubevirtsecureboot "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/kubevirt-secure-boot"
 	kvvmieviction "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/kubevirt-vmi-eviction"
 	nodelabeler "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/node-labeler"
 	nodeversioncontroller "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/node-version-controller"
@@ -118,6 +119,7 @@ type controllerRunOptions struct {
 	kubeVirtInfraKubeconfig           string
 	kubeVirtInfraNamespace            string
 	kubeVirtAcceleratorQuota          bool
+	kubeVirtSecureBootEnforcement     string
 
 	clusterBackup clusterBackupOptions
 
@@ -182,6 +184,7 @@ func main() {
 	flag.StringVar(&runOp.kubeVirtInfraKubeconfig, "kv-infra-kubeconfig", "", "Path to the KubeVirt infra kubeconfig.")
 	flag.StringVar(&runOp.kubeVirtInfraNamespace, "kv-infra-namespace", "", "Kubevirt infra namespace where workload will be deployed")
 	flag.BoolVar(&runOp.kubeVirtAcceleratorQuota, "kubevirt-accelerator-quota", false, "Enable KubeVirt accelerator quota accounting")
+	flag.StringVar(&runOp.kubeVirtSecureBootEnforcement, "kubevirt-secure-boot-enforcement", "", "Secure Boot enforcement mode of the KubeVirt datacenter (Audit or Enforce, empty for none)")
 	flag.BoolVar(&runOp.kyvernoEnabled, "kyverno-enabled", false, "Enable Kyverno in user cluster.")
 	flag.Parse()
 
@@ -355,6 +358,7 @@ func main() {
 		runOp.ccmMigration,
 		runOp.ccmMigrationCompleted,
 		runOp.kubeVirtAcceleratorQuota,
+		kubermaticv1.KubeVirtSecureBootEnforcement(runOp.kubeVirtSecureBootEnforcement),
 		runOp.kyvernoEnabled,
 		log,
 	); err != nil {
@@ -443,6 +447,13 @@ func main() {
 			log.Fatalw("failed to register ccm-csi-migrator controller", zap.Error(err))
 		}
 		log.Info("registered ccm-csi-migrator controller")
+	}
+
+	if runOp.cloudProviderName == string(kubermaticv1.KubevirtCloudProvider) {
+		if err := kubevirtsecureboot.Add(log, seedMgr, mgr, versions, runOp.clusterName, kubermaticv1.KubeVirtSecureBootEnforcement(runOp.kubeVirtSecureBootEnforcement), isPausedChecker); err != nil {
+			log.Fatalw("Failed to register kubevirt-secure-boot controller", zap.Error(err))
+		}
+		log.Info("Registered kubevirt-secure-boot controller")
 	}
 
 	if runOp.opaIntegration {

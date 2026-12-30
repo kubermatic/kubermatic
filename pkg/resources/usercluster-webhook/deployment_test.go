@@ -17,6 +17,7 @@ limitations under the License.
 package webhook
 
 import (
+	"strings"
 	"testing"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
@@ -111,4 +112,35 @@ func newWebhookDeploymentTestData(kubeVirt, acceleratorQuotaEnabled bool) *kkpre
 		WithVersions(kubermatic.GetFakeVersions()).
 		WithKubeVirtAcceleratorQuota(acceleratorQuotaEnabled).
 		Build()
+}
+
+func TestSecureBootArguments(t *testing.T) {
+	data := newWebhookDeploymentTestData(true, false)
+	data.DC().Spec.Kubevirt.SecureBootEnforcement = kubermaticv1.KubeVirtSecureBootEnforcementEnforce
+	data.Cluster().Spec.Cloud.Kubevirt.MachineDeploymentSecureBoot = kubermaticv1.KubeVirtMachineDeploymentSecureBootEnabled
+
+	_, reconciler := DeploymentReconciler(data)()
+	deployment, err := reconciler(&appsv1.Deployment{})
+	if err != nil {
+		t.Fatalf("failed to reconcile Deployment: %v", err)
+	}
+
+	// the arguments are wrapped in the http-prober -command JSON
+	args := strings.Join(deployment.Spec.Template.Spec.Containers[0].Args, " ")
+	for _, want := range []string{`"-kubevirt-secure-boot-enforcement=Enforce"`, `"-kubevirt-machine-deployment-secure-boot=Enabled"`} {
+		if !strings.Contains(args, want) {
+			t.Errorf("argument %s missing in %s", want, args)
+		}
+	}
+
+	// Audit needs no webhook, so it must not change the Deployment
+	data = newWebhookDeploymentTestData(true, false)
+	data.DC().Spec.Kubevirt.SecureBootEnforcement = kubermaticv1.KubeVirtSecureBootEnforcementAudit
+	_, reconciler = DeploymentReconciler(data)()
+	if deployment, err = reconciler(&appsv1.Deployment{}); err != nil {
+		t.Fatalf("failed to reconcile Deployment: %v", err)
+	}
+	if args := strings.Join(deployment.Spec.Template.Spec.Containers[0].Args, " "); strings.Contains(args, "secure-boot") {
+		t.Errorf("unexpected Secure Boot argument without a policy: %s", args)
+	}
 }

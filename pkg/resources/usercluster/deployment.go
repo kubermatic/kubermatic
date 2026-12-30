@@ -262,6 +262,9 @@ func DeploymentReconciler(data userclusterControllerData) reconciling.NamedDeplo
 				if data.KubeVirtAcceleratorQuotaEnabled() {
 					args = append(args, "-kubevirt-accelerator-quota")
 				}
+				if data.DC().Spec.Kubevirt != nil && data.DC().Spec.Kubevirt.SecureBootEnforcement != "" {
+					args = append(args, fmt.Sprintf("-kubevirt-secure-boot-enforcement=%s", data.DC().Spec.Kubevirt.SecureBootEnforcement))
+				}
 			}
 
 			if data.UserClusterMLAEnabled() && data.Cluster().Spec.MLA != nil {
