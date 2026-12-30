@@ -183,12 +183,21 @@ func TestClusterBackupAndRestore(t *testing.T) {
 		t.Fatalf("Velero never became available: %v", err)
 	}
 
-	logger.Info("Waiting for BackupStorageLocation to be synced...")
+	// Velero rejects a Backup if the BSL is not available yet, and never validates it again.
+	logger.Info("Waiting for BackupStorageLocation to become available...")
 	if err := wait.PollImmediateLog(ctx, logger, 5*time.Second, 5*time.Minute, func(ctx context.Context) (transient error, terminal error) {
 		key := types.NamespacedName{Name: userClusterBSLName, Namespace: veleroNamespace}
 		userCBSL := &velerov1.BackupStorageLocation{}
 
-		return userClient.Get(ctx, key, userCBSL), nil
+		if err := userClient.Get(ctx, key, userCBSL); err != nil {
+			return err, nil
+		}
+
+		if phase := userCBSL.Status.Phase; phase != velerov1.BackupStorageLocationPhaseAvailable {
+			return fmt.Errorf("BSL is not available, phase is %q: %s", phase, userCBSL.Status.Message), nil
+		}
+
+		return nil, nil
 	}); err != nil {
 		t.Fatalf("BSL never became available: %v", err)
 	}
@@ -221,6 +230,10 @@ func TestClusterBackupAndRestore(t *testing.T) {
 		// refresh Backup information
 		if err := userClient.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(clusterBackup), clusterBackup); err != nil {
 			return err, nil
+		}
+
+		if clusterBackup.Status.Phase == velerov1.BackupPhaseFailedValidation {
+			return nil, fmt.Errorf("backup failed validation: %v", clusterBackup.Status.ValidationErrors)
 		}
 
 		if phase := clusterBackup.Status.Phase; phase != velerov1.BackupPhaseCompleted {
