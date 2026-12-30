@@ -60,7 +60,7 @@ func (v *validator) ValidateCreate(ctx context.Context, obj *kubermaticv1.Policy
 	allErrs := v.validate(ctx, obj)
 	allErrs = append(allErrs, creatorErrs...)
 
-	return nil, allErrs.ToAggregate()
+	return validation.PolicyTemplateWarnings(obj), allErrs.ToAggregate()
 }
 
 func (v *validator) ValidateUpdate(ctx context.Context, oldTemplate, newTemplate *kubermaticv1.PolicyTemplate) (admission.Warnings, error) {
@@ -74,7 +74,7 @@ func (v *validator) ValidateUpdate(ctx context.Context, oldTemplate, newTemplate
 		allErrs = append(allErrs, field.Invalid(specPath.Child("projectID"), newTemplate.Spec.ProjectID, "projectID is immutable"))
 	}
 
-	return nil, allErrs.ToAggregate()
+	return validation.PolicyTemplateWarnings(newTemplate), allErrs.ToAggregate()
 }
 
 func (v *validator) ValidateDelete(ctx context.Context, obj *kubermaticv1.PolicyTemplate) (admission.Warnings, error) {

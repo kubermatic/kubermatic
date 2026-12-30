@@ -24,7 +24,7 @@ package common
 
 const (
 	// Kyverno version and registry.
-	KyvernoVersion  = "v1.15.3"
+	KyvernoVersion  = "v1.19.2"
 	KyvernoRegistry = "reg.kyverno.io/kyverno"
 )
 

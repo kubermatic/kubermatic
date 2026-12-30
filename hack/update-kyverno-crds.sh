@@ -23,8 +23,8 @@ if [ "$#" -lt 1 ] || [ "$1" == "--help" ]; then
   cat << EOF
 Usage: $(basename $0) (version)
 where:
-    version:    Kyverno version used to generate the CRDs, e.g. v1.14.1
-e.g: $(basename $0) v1.14.1
+    version:    Kyverno version used to generate the CRDs, e.g. v1.19.2
+e.g: $(basename $0) v1.19.2
 EOF
   exit 0
 fi
