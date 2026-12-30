@@ -26,6 +26,7 @@ package seedcomponents
 
 import (
 	"context"
+	"slices"
 
 	"helm.sh/helm/v3/pkg/chartutil"
 
@@ -91,6 +92,10 @@ type Component struct {
 	Usable func(ctx context.Context, seedClient ctrlruntimeclient.Client) error
 }
 
+func (c Component) keptOnDisable() []schema.GroupKind {
+	return slices.Concat(c.Keep, c.KeepWhenDisabled)
+}
+
 // Input is everything that a component needs to create its values and objects.
 type Input struct {
 	Seed   *kubermaticv1.Seed
@@ -109,11 +114,12 @@ type Input struct {
 
 // Reasons for a condition that is false.
 const (
-	ReasonSecretInvalid    = "SecretInvalid"
-	ReasonCRDMissing       = "CRDMissing"
-	ReasonWaitingForCRDs   = "WaitingForCRDs"
-	ReasonNotRunning       = "NotRunning"
-	ReasonDowngradeRefused = "DowngradeRefused"
+	ReasonResourceOwnershipConflict = "ResourceOwnershipConflict"
+	ReasonSecretInvalid             = "SecretInvalid"
+	ReasonCRDMissing                = "CRDMissing"
+	ReasonWaitingForCRDs            = "WaitingForCRDs"
+	ReasonNotRunning                = "NotRunning"
+	ReasonDowngradeRefused          = "DowngradeRefused"
 	// ReasonReconcilingFailed is used for all errors that KKP retries.
 	ReasonReconcilingFailed = "ReconcilingFailed"
 )

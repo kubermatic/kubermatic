@@ -81,8 +81,8 @@ func TestOldSeedDoesNotRestoreOldStatus(t *testing.T) {
 		Usable:          func(context.Context, ctrlruntimeclient.Client) error { return nil },
 	}
 
-	r := &reconciler{masterClient: masterClient}
-	if _, err := r.reconcileComponent(t.Context(), zap.NewNop().Sugar(), seed, cluster, component); err != nil {
+	r := &reconciler{masterClient: masterClient, components: []Component{component}}
+	if err := r.reconcile(t.Context(), zap.NewNop().Sugar(), seed, cluster); err != nil {
 		t.Fatalf("Failed to reconcile: %v", err)
 	}
 
@@ -132,10 +132,11 @@ metadata: {name: owned, namespace: server}
 	_, err = manifest.Owner("server").Apply(ctx, client, objects)
 	require.NoError(t, err)
 	require.NoError(t, client.Delete(ctx, secret))
-	seed := &kubermaticv1.Seed{ObjectMeta: metav1.ObjectMeta{Namespace: secret.Namespace}}
-	component := Component{Name: "server", Busy: func(context.Context, ctrlruntimeclient.Client) error { return nil }}
-	r := &reconciler{}
-	require.NoError(t, r.remove(ctx, seed, &seedCluster{client: client}, component))
+	seed := &kubermaticv1.Seed{ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: secret.Namespace, Finalizers: []string{CleanupFinalizer}}}
+	component := Component{Name: "server", Enabled: func(*kubermaticv1.Seed) bool { return false }, Busy: func(context.Context, ctrlruntimeclient.Client) error { return nil }}
+	r := &reconciler{masterClient: fake.NewClientBuilder().WithObjects(seed).Build(), components: []Component{component}}
+	cluster := &seedCluster{client: client, watched: map[kubermaticv1.SeedComponentName]struct{}{}}
+	require.NoError(t, r.reconcile(ctx, zap.NewNop().Sugar(), seed, cluster))
 	require.True(t, apierrors.IsNotFound(client.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(objects[0]), &corev1.ConfigMap{})))
 	require.True(t, apierrors.IsNotFound(client.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(secret), &corev1.Secret{})))
 }

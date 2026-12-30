@@ -26,8 +26,11 @@ package manifest
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -35,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlruntimefakeclient "sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -156,4 +160,62 @@ spec:
 	if version, err := Owner("server").InstalledVersion(t.Context(), client, server, objects, "example"); err != nil || version != "v2.0.0" {
 		t.Fatalf("Expected the applied version, got %q, %v", version, err)
 	}
+}
+
+func TestOwnership(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		kind     schema.GroupKind
+		change   func(*unstructured.Unstructured)
+		conflict bool
+	}{
+		{name: "same object", conflict: true},
+		{name: "different values", change: func(u *unstructured.Unstructured) { u.SetLabels(map[string]string{"version": "2"}) }, conflict: true},
+		{name: "different API version", change: func(u *unstructured.Unstructured) { u.SetAPIVersion("v2") }, conflict: true},
+		{name: "different group", change: func(u *unstructured.Unstructured) { u.SetAPIVersion("example.com/v1") }},
+		{name: "different kind", change: func(u *unstructured.Unstructured) { u.SetKind("Secret") }},
+		{name: "different namespace", change: func(u *unstructured.Unstructured) { u.SetNamespace("other") }},
+		{name: "reference only", change: func(u *unstructured.Unstructured) {
+			u.SetName("other")
+			u.SetAnnotations(map[string]string{"config": "shared"})
+		}},
+		{name: "namespace", kind: namespaceKind},
+		{name: "CRD", kind: crdKind},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			object := &unstructured.Unstructured{}
+			if tc.kind.Empty() {
+				tc.kind = corev1.SchemeGroupVersion.WithKind("ConfigMap").GroupKind()
+				object.SetNamespace("server")
+			}
+			object.SetGroupVersionKind(tc.kind.WithVersion("v1"))
+			object.SetName("shared")
+			other := object.DeepCopy()
+			if tc.change != nil {
+				tc.change(other)
+			}
+			objects := []*unstructured.Unstructured{other, other}
+			ownership := NewOwnership()
+			ownership.Add("alpha", []Saved{{Objects: []*unstructured.Unstructured{object}}}, nil, nil, false)
+			ownership.Add("beta", nil, objects, []schema.GroupKind{other.GroupVersionKind().GroupKind()}, false)
+			conflict, err := ownership.Conflict(t.Context(), nil, "beta", objects)
+			require.NoError(t, err)
+			require.Equal(t, tc.conflict, conflict != "")
+		})
+	}
+}
+
+func TestUnreadableInventory(t *testing.T) {
+	ctx := t.Context()
+	client := ctrlruntimefakeclient.NewClientBuilder().WithReturnManagedFields().Build()
+	objects, err := Parse([]byte(configMap + "shared\n  namespace: alpha\n"))
+	require.NoError(t, err)
+	_, err = Owner("alpha").Apply(ctx, client, objects)
+	require.NoError(t, err)
+	ownership := NewOwnership()
+	ownership.Add("alpha", []Saved{{Err: errors.New("invalid inventory")}}, nil, nil, false)
+	ownership.Add("beta", nil, objects, nil, false)
+	conflict, err := ownership.Conflict(ctx, client, "beta", objects)
+	require.NoError(t, err)
+	require.Contains(t, conflict, "alpha")
 }

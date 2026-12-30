@@ -96,7 +96,7 @@ func (owner Owner) apply(ctx context.Context, client ctrlruntimeclient.Client, o
 	return object, nil
 }
 
-// SetNamespace sets the namespace of all objects that need one and do not have it. It returns an error
+// SetNamespace defaults missing namespaces and clears them for cluster-scoped objects. It returns an error
 // if a kind exists neither in the cluster nor in the CRDs that will be applied with the objects.
 func SetNamespace(client ctrlruntimeclient.Client, crds []*apiextensionsv1.CustomResourceDefinition, objects []*unstructured.Unstructured, namespace string) error {
 	var unknown []string
@@ -109,7 +109,9 @@ func SetNamespace(client ctrlruntimeclient.Client, crds []*apiextensionsv1.Custo
 		if err != nil {
 			return fmt.Errorf("failed to determine scope of %s: %w", describe(object), err)
 		}
-		if namespaced && object.GetNamespace() == "" {
+		if !namespaced {
+			object.SetNamespace("")
+		} else if object.GetNamespace() == "" {
 			object.SetNamespace(namespace)
 		}
 	}
@@ -288,13 +290,12 @@ func (owner Owner) Remove(ctx context.Context, client ctrlruntimeclient.Client, 
 
 		// a saved manifest includes objects that a failed apply never reached. Check
 		// ownership on the live object before deleting it, even for uncached kinds.
-		current := &unstructured.Unstructured{}
-		current.SetGroupVersionKind(object.GroupVersionKind())
-		if err := client.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(object), current); err != nil {
-			if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
-				continue
-			}
-			return fmt.Errorf("failed to get %s: %w", describe(object), err)
+		current, err := getObject(ctx, client, object)
+		if err != nil {
+			return err
+		}
+		if current == nil {
+			continue
 		}
 		if err := owner.deleteManaged(ctx, client, current); err != nil {
 			return fmt.Errorf("failed to delete %s: %w", describe(object), err)
@@ -302,6 +303,18 @@ func (owner Owner) Remove(ctx context.Context, client ctrlruntimeclient.Client, 
 	}
 
 	return deleteSecret(ctx, client, saved.Secret)
+}
+
+func getObject(ctx context.Context, client ctrlruntimeclient.Client, object *unstructured.Unstructured) (*unstructured.Unstructured, error) {
+	current := &unstructured.Unstructured{}
+	current.SetGroupVersionKind(object.GroupVersionKind())
+	if err := client.Get(ctx, ctrlruntimeclient.ObjectKeyFromObject(object), current); err != nil {
+		if apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("failed to get %s: %w", describe(object), err)
+	}
+	return current, nil
 }
 
 // PruneKept deletes the objects of the kinds that KKP created in the namespace, and that the manifest does not
@@ -380,6 +393,85 @@ func idsOf(objects []*unstructured.Unstructured) map[objectID]struct{} {
 	}
 
 	return ids
+}
+
+// Ownership records the objects each component has installed or wants to install on one Seed.
+type Ownership struct {
+	saved      map[objectID][]Owner
+	wanted     map[objectID][]Owner
+	kept       map[schema.GroupKind][]Owner
+	incomplete []Owner
+}
+
+func NewOwnership() *Ownership {
+	return &Ownership{
+		saved:  map[objectID][]Owner{},
+		wanted: map[objectID][]Owner{},
+		kept:   map[schema.GroupKind][]Owner{},
+	}
+}
+
+func (o *Ownership) Add(owner Owner, saved []Saved, objects []*unstructured.Unstructured, keep []schema.GroupKind, missing bool) {
+	for _, revision := range saved {
+		if revision.Err != nil {
+			missing = true
+			continue
+		}
+		for _, object := range revision.Objects {
+			id := idOf(object)
+			o.saved[id] = append(o.saved[id], owner)
+		}
+	}
+	if missing {
+		o.incomplete = append(o.incomplete, owner)
+	}
+	for _, object := range objects {
+		id := idOf(object)
+		o.wanted[id] = append(o.wanted[id], owner)
+	}
+	for _, kind := range keep {
+		o.kept[kind] = append(o.kept[kind], owner)
+	}
+}
+
+// Conflict gives an existing owner priority. Without one, all competing requests fail.
+func (o *Ownership) Conflict(ctx context.Context, client ctrlruntimeclient.Client, owner Owner, objects []*unstructured.Unstructured) (string, error) {
+	other := func(peer Owner) bool { return peer != owner }
+	for _, object := range objects {
+		id := idOf(object)
+		if id.GroupKind == crdKind || id.GroupKind == namespaceKind {
+			continue
+		}
+
+		owners, known := o.saved[id]
+		// a retained object or a lost inventory can leave a live owner without a reservation
+		if !known {
+			candidates := slices.Concat(o.kept[id.GroupKind], o.incomplete, o.wanted[id])
+			if !slices.ContainsFunc(candidates, other) {
+				continue
+			}
+			current, err := getObject(ctx, client, object)
+			if err != nil {
+				return "", err
+			}
+			for _, peer := range candidates {
+				if current != nil && peer.applied(current) {
+					owners = append(owners, peer)
+				}
+			}
+			o.saved[id] = owners
+		}
+		if len(owners) == 0 {
+			owners = o.wanted[id]
+		}
+		slices.Sort(owners)
+		for _, peer := range owners {
+			if peer != owner {
+				return fmt.Sprintf("%s is also claimed by component %s", describe(object), peer), nil
+			}
+		}
+	}
+	return "", nil
 }
 
 func describe(object *unstructured.Unstructured) string {

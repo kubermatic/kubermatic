@@ -44,6 +44,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	kerrors "k8s.io/apimachinery/pkg/util/errors"
 	"k8s.io/client-go/discovery"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -122,13 +123,55 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, seed
 		return ctrlruntimeclient.IgnoreNotFound(kubernetes.TryAddFinalizer(ctx, r.masterClient, seed, CleanupFinalizer))
 	}
 
+	// read all inventories and requests before any component can take ownership
+	ownership := manifest.NewOwnership()
+	plans := make([]componentPlan, len(r.components))
+	var inventoryErr error
+	for i, component := range r.components {
+		p := &plans[i]
+		p.component = component
+		enabled := component.Enabled(seed) && seed.DeletionTimestamp == nil
+		if !enabled && !kubernetes.HasFinalizer(seed, CleanupFinalizer) {
+			continue
+		}
+		p.saved, p.err = manifest.List(ctx, cluster.client, string(component.Name), seed.Namespace, enabled)
+		if p.err != nil {
+			if len(p.saved) == 0 {
+				inventoryErr = p.err
+			}
+		} else if err := r.watchComponent(cluster, component); err != nil && !meta.IsNoMatchError(err) {
+			p.err = err
+		} else if enabled {
+			p.err = r.prepare(ctx, seed, cluster, p)
+		}
+		missing := enabled && len(p.saved) == 0 && (p.err != nil || seed.Status.Components[component.Name].ManifestSecretName != "")
+		ownership.Add(manifest.Owner(component.Name), p.saved, p.objects, component.keptOnDisable(), missing)
+	}
+
+	// decide all claims before cleanup can delete a retained object
+	for i := range plans {
+		p := &plans[i]
+		if p.wanted == nil || p.err != nil {
+			continue
+		}
+		if inventoryErr != nil {
+			p.err = inventoryErr
+			continue
+		}
+		conflict, err := ownership.Conflict(ctx, cluster.client, manifest.Owner(p.component.Name), p.objects)
+		if err != nil {
+			p.err = err
+		} else if conflict != "" {
+			p.err = &NotReadyError{Reason: ReasonResourceOwnershipConflict, Message: conflict}
+		}
+	}
+
 	var errs []error
 	inUse := false
-
-	for _, component := range r.components {
-		log := log.With("component", component.Name)
-
-		componentInUse, err := r.reconcileComponent(ctx, log, seed, cluster, component)
+	for i := range plans {
+		p := &plans[i]
+		component := p.component
+		componentInUse, err := r.reconcileComponent(ctx, log.With("component", component.Name), seed, cluster, p)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("failed to reconcile %s: %w", component.Name, err))
 		}
@@ -153,28 +196,33 @@ func (s *componentStatus) change(change func(*kubermaticv1.SeedComponentStatus))
 	s.changes = append(s.changes, change)
 }
 
+type componentPlan struct {
+	component Component
+	saved     []manifest.Saved
+	wanted    *wantedManifest
+	crds      []*apiextensionsv1.CustomResourceDefinition
+	objects   []*unstructured.Unstructured
+	err       error
+}
+
 // reconcileComponent returns true if the component is turned on, or if its removal is not finished.
-func (r *reconciler) reconcileComponent(ctx context.Context, log *zap.SugaredLogger, seed *kubermaticv1.Seed, cluster *seedCluster, component Component) (bool, error) {
-	enabled := component.Enabled(seed) && seed.DeletionTimestamp == nil
-	if !enabled && !kubernetes.HasFinalizer(seed, CleanupFinalizer) {
-		return false, r.clearStatus(ctx, seed, component)
-	}
-
-	// without its CRDs, the component is not installed yet
-	if err := r.watchComponent(cluster, component); err != nil && !meta.IsNoMatchError(err) {
-		return true, err
-	}
-
+func (r *reconciler) reconcileComponent(ctx context.Context, log *zap.SugaredLogger, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan) (bool, error) {
+	component := p.component
 	status := &componentStatus{}
 	status.change(func(s *kubermaticv1.SeedComponentStatus) {
 		s.ObservedGeneration = seed.Generation
 	})
 
-	var err error
-	if enabled {
-		err = r.install(ctx, seed, cluster, component, status)
-	} else {
-		err = r.remove(ctx, seed, cluster, component)
+	err := p.err
+	if p.wanted != nil {
+		status.change(func(s *kubermaticv1.SeedComponentStatus) {
+			s.ShippedVersion = p.wanted.shippedVersion
+		})
+		if err == nil {
+			err = r.install(ctx, seed, cluster, p, status)
+		}
+	} else if err == nil {
+		err = p.remove(ctx, cluster.client)
 		if err == nil {
 			return false, r.clearStatus(ctx, seed, component)
 		}
@@ -191,23 +239,14 @@ func (r *reconciler) reconcileComponent(ctx context.Context, log *zap.SugaredLog
 	return true, kerrors.NewAggregate([]error{err, statusErr})
 }
 
-func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, component Component, status *componentStatus) error {
-	// this also creates a deleted Secret again, so it must come before everything that can stop here
-	name := string(component.Name)
-	saved, err := manifest.List(ctx, cluster.client, name, seed.Namespace, true)
-	if err != nil {
-		return err
-	}
-
+func (r *reconciler) prepare(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan) error {
+	component := p.component
 	wanted, err := r.buildManifest(ctx, seed, cluster, component)
 	if err != nil {
 		return err
 	}
-	status.change(func(s *kubermaticv1.SeedComponentStatus) {
-		s.ShippedVersion = wanted.shippedVersion
-	})
-
-	if err := checkDowngrade(ctx, cluster, seed, component, wanted, saved); err != nil {
+	p.wanted = wanted
+	if err := checkDowngrade(ctx, cluster, seed, component, wanted, p.saved); err != nil {
 		return err
 	}
 
@@ -224,7 +263,15 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 		return wanted.explain(err)
 	}
 
-	crdResult, err := manifest.ApplyCRDs(ctx, cluster.client, name, crds, wanted.neededCRDs)
+	p.crds, p.objects = crds, objects
+	return nil
+}
+
+func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, p *componentPlan, status *componentStatus) error {
+	component, wanted := p.component, p.wanted
+	objects := p.objects
+	name := string(component.Name)
+	crdResult, err := manifest.ApplyCRDs(ctx, cluster.client, name, p.crds, wanted.neededCRDs)
 	if err != nil {
 		return err
 	}
@@ -245,7 +292,7 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 	}
 
 	owner := manifest.Owner(component.Name)
-	stopsPods, err := owner.StopsPods(ctx, cluster.client, saved, objects)
+	stopsPods, err := owner.StopsPods(ctx, cluster.client, p.saved, objects)
 	if err != nil {
 		return wanted.explain(err)
 	}
@@ -284,7 +331,7 @@ func (r *reconciler) install(ctx context.Context, seed *kubermaticv1.Seed, clust
 	if err != nil {
 		return wanted.explain(err)
 	}
-	if err := owner.Prune(ctx, cluster.client, saved, secret, wanted.objects, component.Keep); err != nil {
+	if err := owner.Prune(ctx, cluster.client, p.saved, secret, wanted.objects, component.Keep); err != nil {
 		return err
 	}
 	if err := owner.PruneKept(ctx, cluster.client, component.KeepWhenDisabled, component.Namespace, wanted.objects); err != nil {
@@ -359,23 +406,19 @@ func checkMissingCRDs(ctx context.Context, client ctrlruntimeclient.Client, comp
 	return nil
 }
 
-func (r *reconciler) remove(ctx context.Context, seed *kubermaticv1.Seed, cluster *seedCluster, component Component) error {
-	saved, err := manifest.List(ctx, cluster.client, string(component.Name), seed.Namespace, false)
-	if err != nil {
-		return err
-	}
-
+func (p *componentPlan) remove(ctx context.Context, client ctrlruntimeclient.Client) error {
+	component, saved := p.component, p.saved
 	// the finalizer of the Seed can belong to another component
 	if len(saved) == 0 {
 		return nil
 	}
 
-	if err := component.Busy(ctx, cluster.client); err != nil {
+	if err := component.Busy(ctx, client); err != nil {
 		return err
 	}
 
 	for _, s := range saved {
-		if err := manifest.Owner(component.Name).Remove(ctx, cluster.client, s, slices.Concat(component.Keep, component.KeepWhenDisabled)); err != nil {
+		if err := manifest.Owner(component.Name).Remove(ctx, client, s, component.keptOnDisable()); err != nil {
 			return err
 		}
 	}

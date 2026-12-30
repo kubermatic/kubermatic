@@ -204,19 +204,24 @@ func List(ctx context.Context, client ctrlruntimeclient.Client, component, names
 		}
 	}
 
+	// keep the inventory for ownership checks even when a Secret cannot be restored
+	var restoreErr error
 	for name, item := range byName {
 		original := strings.TrimSuffix(name, recoverySuffix)
 		if name != original && byName[original].Secret != nil {
 			continue
 		}
-		secret, err := restoreSecret(ctx, client, component, byName[original].Secret, byName[original+recoverySuffix].Secret)
-		if err != nil {
-			return nil, err
+		if restoreErr == nil {
+			secret, err := restoreSecret(ctx, client, component, byName[original].Secret, byName[original+recoverySuffix].Secret)
+			if err != nil {
+				restoreErr = err
+			} else {
+				item.Secret = secret
+			}
 		}
-		item.Secret = secret
 		saved = append(saved, item)
 	}
-	return saved, nil
+	return saved, restoreErr
 }
 
 // keep a second copy until the original name is available again. Either create can be
