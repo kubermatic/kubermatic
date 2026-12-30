@@ -19,6 +19,7 @@ package applicationinstallationcontroller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"time"
@@ -37,6 +38,7 @@ import (
 	predicateutil "k8c.io/kubermatic/v2/pkg/controller/util/predicate"
 	kuberneteshelper "k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/resources"
+	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -249,7 +251,8 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, appI
 		return err
 	}
 
-	if r.overwriteRegistry != "" || len(workloadTolerations) > 0 {
+	_, tolerationsRecorded := appInstallation.Annotations[modifier.AppliedValuesTolerationsAnnotation]
+	if r.overwriteRegistry != "" || len(workloadTolerations) > 0 || tolerationsRecorded {
 		if err := r.applyManagedValues(ctx, applicationDef, appInstallation, workloadTolerations); err != nil {
 			return fmt.Errorf("failed to apply the KKP-managed values to the application installation: %w", err)
 		}
@@ -631,10 +634,19 @@ func (r *reconciler) updateValuesBlock(ctx context.Context, appDefinition *appsk
 		values = initialValues
 	}
 
-	overrideValues := getOverrideValues(appInstallation, r.overwriteRegistry, workloadTolerations)
+	if values == nil {
+		values = map[string]any{}
+	}
+
+	overrideValues := getOverrideValues(appInstallation, r.overwriteRegistry)
 
 	if err := mergo.Merge(&values, overrideValues, mergo.WithOverride); err != nil {
 		return fmt.Errorf("failed to merge application values: %w", err)
+	}
+
+	oldAnnotations := maps.Clone(appInstallation.GetAnnotations())
+	if err := modifier.HelmValuesTolerations(appInstallation, values, SystemAppsTolerationsPaths[appName], workloadTolerations); err != nil {
+		return fmt.Errorf("failed to set tolerations for %s: %w", appName, err)
 	}
 
 	rawValues, err := yaml.Marshal(values)
@@ -644,7 +656,7 @@ func (r *reconciler) updateValuesBlock(ctx context.Context, appDefinition *appsk
 
 	// This runs on every reconcile, so an unchanged values block must not cause a write.
 	valuesCleared := len(appInstallation.Spec.Values.Raw) == 0 || string(appInstallation.Spec.Values.Raw) == "{}"
-	if appInstallation.Spec.ValuesBlock == string(rawValues) && valuesCleared {
+	if appInstallation.Spec.ValuesBlock == string(rawValues) && valuesCleared && maps.Equal(oldAnnotations, appInstallation.GetAnnotations()) {
 		return nil
 	}
 

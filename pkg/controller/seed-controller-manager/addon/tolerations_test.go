@@ -35,12 +35,109 @@ func TestInjectTolerations(t *testing.T) {
 	tolerateEverythingRaw := map[string]any{"operator": "Exists"}
 
 	testCases := []struct {
-		name       string
-		manifest   string
-		configured []corev1.Toleration
-		path       []string
-		expected   []any
+		name        string
+		manifest    string
+		configured  []corev1.Toleration
+		path        []string
+		expected    []any
+		expectedErr bool
 	}{
+		{
+			name: "null tolerations are treated as an empty list",
+			manifest: `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: custom-addon
+spec:
+  template:
+    spec:
+      tolerations:
+      containers: []
+`,
+			configured: configured,
+			path:       []string{"spec", "template", "spec", "tolerations"},
+			expected:   []any{configuredRaw},
+		},
+		{
+			name: "an empty list of tolerations",
+			manifest: `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: custom-addon
+spec:
+  template:
+    spec:
+      tolerations: []
+`,
+			configured: configured,
+			path:       []string{"spec", "template", "spec", "tolerations"},
+			expected:   []any{configuredRaw},
+		},
+		{
+			name: "null tolerations with nothing configured are left alone",
+			manifest: `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: custom-addon
+spec:
+  template:
+    spec:
+      tolerations:
+`,
+			path:     []string{"spec", "template", "spec", "tolerations"},
+			expected: nil,
+		},
+		{
+			name: "Job",
+			manifest: `
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: test
+spec:
+  template:
+    spec:
+      containers: []
+`,
+			configured: configured,
+			path:       []string{"spec", "template", "spec", "tolerations"},
+			expected:   []any{configuredRaw},
+		},
+		{
+			name: "ReplicaSet",
+			manifest: `
+apiVersion: apps/v1
+kind: ReplicaSet
+metadata:
+  name: test
+spec:
+  template:
+    spec:
+      containers: []
+`,
+			configured: configured,
+			path:       []string{"spec", "template", "spec", "tolerations"},
+			expected:   []any{configuredRaw},
+		},
+		{
+			name: "tolerations that are not a list are an error",
+			manifest: `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: test
+spec:
+  template:
+    spec:
+      tolerations: broken
+`,
+			configured:  configured,
+			path:        []string{"spec", "template", "spec", "tolerations"},
+			expectedErr: true,
+		},
 		{
 			name: "Deployment without tolerations",
 			manifest: `
@@ -164,10 +261,20 @@ spec:
 			obj := &metav1unstructured.Unstructured{}
 			require.NoError(t, yaml.Unmarshal([]byte(tc.manifest), &obj.Object))
 
-			require.NoError(t, injectTolerations(obj, tc.configured))
-
-			tolerations, _, err := metav1unstructured.NestedSlice(obj.Object, tc.path...)
+			err := injectTolerations(obj, tc.configured)
+			if tc.expectedErr {
+				require.Error(t, err)
+				return
+			}
 			require.NoError(t, err)
+
+			raw, _, err := metav1unstructured.NestedFieldNoCopy(obj.Object, tc.path...)
+			require.NoError(t, err)
+
+			var tolerations []any
+			if raw != nil {
+				tolerations = raw.([]any)
+			}
 			require.Equal(t, tc.expected, tolerations)
 		})
 	}

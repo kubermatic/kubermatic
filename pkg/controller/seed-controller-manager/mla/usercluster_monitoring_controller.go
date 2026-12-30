@@ -19,6 +19,7 @@ package mla
 import (
 	"context"
 	"fmt"
+	"reflect"
 	"time"
 
 	"go.uber.org/zap"
@@ -30,7 +31,9 @@ import (
 	controllerutil "k8c.io/kubermatic/v2/pkg/controller/util"
 	kuberneteshelper "k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/provider/kubernetes"
+	"k8c.io/kubermatic/v2/pkg/resources"
 	"k8c.io/kubermatic/v2/pkg/resources/reconciling"
+	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 	"k8c.io/kubermatic/v2/pkg/util/workerlabel"
 	"k8c.io/kubermatic/v2/pkg/version/kubermatic"
 
@@ -60,6 +63,8 @@ const (
 	kubeStateMetricsAppName   = "kube-state-metrics"
 	kubeStateMetricsNamespace = "kube-system"
 )
+
+var kubeStateMetricsTolerationsPaths = []modifier.HelmTolerationsPath{{Path: []string{"tolerations"}}}
 
 // UserClusterClientProvider provides functionality to get a user cluster client.
 type UserClusterClientProvider interface {
@@ -118,7 +123,10 @@ func newUserClusterMonitoringReconciler(
 			newCluster := e.ObjectNew.(*kubermaticv1.Cluster)
 			oldEnabled := oldCluster.Spec.MLA != nil && oldCluster.Spec.MLA.MonitoringEnabled
 			newEnabled := newCluster.Spec.MLA != nil && newCluster.Spec.MLA.MonitoringEnabled
-			return oldEnabled != newEnabled
+			if oldEnabled != newEnabled {
+				return true
+			}
+			return newEnabled && !reflect.DeepEqual(oldCluster.Spec.ComponentsOverride.UserClusterWorkloads, newCluster.Spec.ComponentsOverride.UserClusterWorkloads)
 		},
 		DeleteFunc: func(e event.DeleteEvent) bool {
 			return false
@@ -218,12 +226,15 @@ func (r *userClusterMonitoringReconciler) reconcile(ctx context.Context, log *za
 		return nil, fmt.Errorf("failed to get user cluster client: %w", err)
 	}
 
+	workloadTolerations := resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride)
+
 	for _, app := range []struct {
-		appName   string
-		namespace string
+		appName          string
+		namespace        string
+		tolerationsPaths []modifier.HelmTolerationsPath
 	}{
-		{nodeExporterAppName, nodeExporterNamespace},
-		{kubeStateMetricsAppName, kubeStateMetricsNamespace},
+		{nodeExporterAppName, nodeExporterNamespace, nil},
+		{kubeStateMetricsAppName, kubeStateMetricsNamespace, kubeStateMetricsTolerationsPaths},
 	} {
 		// If the user previously installed this app as an Addon, leave their setup untouched.
 		if managed, err := r.isAddonManaged(ctx, cluster, app.appName); err != nil {
@@ -242,7 +253,7 @@ func (r *userClusterMonitoringReconciler) reconcile(ctx context.Context, log *za
 		}
 
 		reconcilers := []reconciling.NamedApplicationInstallationReconcilerFactory{
-			monitoringAppInstallationReconciler(app.appName, app.namespace, version, initialValues),
+			monitoringAppInstallationReconciler(app.appName, app.namespace, version, initialValues, app.tolerationsPaths, workloadTolerations),
 		}
 		if err := reconciling.ReconcileApplicationInstallations(ctx, reconcilers, app.namespace, userClusterClient); err != nil {
 			return nil, fmt.Errorf("failed to reconcile %s ApplicationInstallation: %w", app.appName, err)
@@ -338,7 +349,7 @@ func (r *userClusterMonitoringReconciler) ensureApplicationInstallationsRemoved(
 // monitoringAppInstallationReconciler returns a reconciler factory for a monitoring ApplicationInstallation.
 // On the first install (existing values empty) it seeds ValuesBlock from initialValues; on subsequent
 // reconciliations it leaves the user's values untouched. This mirrors the CNI controller pattern.
-func monitoringAppInstallationReconciler(appName, namespace, version string, initialValues map[string]any) reconciling.NamedApplicationInstallationReconcilerFactory {
+func monitoringAppInstallationReconciler(appName, namespace, version string, initialValues map[string]any, tolerationsPaths []modifier.HelmTolerationsPath, tolerations []corev1.Toleration) reconciling.NamedApplicationInstallationReconcilerFactory {
 	return func() (string, reconciling.ApplicationInstallationReconciler) {
 		return appName, func(app *appskubermaticv1.ApplicationInstallation) (*appskubermaticv1.ApplicationInstallation, error) {
 			kuberneteshelper.EnsureLabels(app, map[string]string{
@@ -360,6 +371,13 @@ func monitoringAppInstallationReconciler(appName, namespace, version string, ini
 			}
 			if len(values) == 0 {
 				values = initialValues
+			}
+			if values == nil {
+				values = map[string]any{}
+			}
+
+			if err := modifier.HelmValuesTolerations(app, values, tolerationsPaths, tolerations); err != nil {
+				return app, fmt.Errorf("failed to set tolerations for %s: %w", appName, err)
 			}
 
 			rawValues, err := yaml.Marshal(values)

@@ -871,9 +871,18 @@ func injectTolerations(obj *metav1unstructured.Unstructured, tolerations []corev
 
 	path := append(append([]string{}, podSpecPath...), "tolerations")
 
-	rawExisting, _, err := metav1unstructured.NestedSlice(obj.Object, path...)
+	rawValue, _, err := metav1unstructured.NestedFieldNoCopy(obj.Object, path...)
 	if err != nil {
 		return err
+	}
+
+	var rawExisting []any
+	if rawValue != nil {
+		list, ok := rawValue.([]any)
+		if !ok {
+			return fmt.Errorf("tolerations are of type %T, expected a list", rawValue)
+		}
+		rawExisting = slices.Clone(list)
 	}
 
 	existing := make([]corev1.Toleration, len(rawExisting))

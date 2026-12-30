@@ -376,6 +376,13 @@ func ApplicationInstallationReconciler(cluster *kubermaticv1.Cluster, overwriteR
 			}
 			ensureCiliumNodeLocalDNSExcludeLocalAddress(cluster, values)
 
+			if values == nil {
+				values = map[string]any{}
+			}
+			if err := modifier.HelmValuesTolerations(app, values, ciliumTolerationsPaths(cluster), resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride)); err != nil {
+				return app, fmt.Errorf("failed to set CNI tolerations: %w", err)
+			}
+
 			// Set new values
 			rawValues, err := yaml.Marshal(values)
 			if err != nil {
@@ -509,30 +516,17 @@ func getAppInstallOverrideValues(cluster *kubermaticv1.Cluster, overwriteRegistr
 	uiSecContext := maps.Clone(podSecurityContext)
 	uiSecContext["enabled"] = true
 
-	valuesUI := map[string]any{
-		"securityContext": uiSecContext,
-		"frontend":        valuesFrontend,
-		"backend":         valuesBackend,
-	}
-
-	// The agent and envoy DaemonSets tolerate every taint already and are left alone.
-	if tolerations := resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride); len(tolerations) > 0 {
-		valuesCertGen["tolerations"] = helmTolerations(nil, tolerations)
-		valuesRelay["tolerations"] = helmTolerations(nil, tolerations)
-		valuesUI["tolerations"] = helmTolerations(nil, tolerations)
-
-		if !operatorToleratesEverything(cluster.Spec.CNIPlugin.Version) {
-			valuesOperator["tolerations"] = helmTolerations(ciliumOperatorDefaultTolerations, tolerations)
-		}
-	}
-
 	values["cni"] = valuesCni
 	values["envoy"] = valuesEnvoy
 	values["operator"] = valuesOperator
 	values["certgen"] = valuesCertGen
 	values["hubble"] = map[string]any{
 		"relay": valuesRelay,
-		"ui":    valuesUI,
+		"ui": map[string]any{
+			"securityContext": uiSecContext,
+			"frontend":        valuesFrontend,
+			"backend":         valuesBackend,
+		},
 	}
 
 	return values
@@ -558,10 +552,26 @@ func operatorToleratesEverything(ciliumVersion string) bool {
 	return version.LessThan(semverlib.MustParse("1.18.0"))
 }
 
-func helmTolerations(chartDefaults, configured []corev1.Toleration) []any {
-	tolerations, _ := modifier.AppendTolerations(slices.Clone(chartDefaults), configured)
+func ciliumTolerationsPaths(cluster *kubermaticv1.Cluster) []modifier.HelmTolerationsPath {
+	if cluster.Spec.CNIPlugin.Type != kubermaticv1.CNIPluginTypeCilium {
+		return nil
+	}
 
-	return resources.TolerationsToHelmValues(tolerations)
+	paths := []modifier.HelmTolerationsPath{
+		{Path: []string{"certgen", "tolerations"}},
+		{Path: []string{"hubble", "relay", "tolerations"}},
+		{Path: []string{"hubble", "ui", "tolerations"}},
+		{Path: []string{"clustermesh", "apiserver", "tolerations"}},
+	}
+
+	if !operatorToleratesEverything(cluster.Spec.CNIPlugin.Version) {
+		paths = append(paths, modifier.HelmTolerationsPath{
+			Path:          []string{"operator", "tolerations"},
+			ChartDefaults: ciliumOperatorDefaultTolerations,
+		})
+	}
+
+	return paths
 }
 
 func ensureCiliumNodeLocalDNSExcludeLocalAddress(cluster *kubermaticv1.Cluster, values map[string]any) {

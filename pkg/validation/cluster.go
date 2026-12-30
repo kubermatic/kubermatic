@@ -165,7 +165,7 @@ func ValidateClusterSpec(spec *kubermaticv1.ClusterSpec, dc *kubermaticv1.Datace
 	}
 
 	allErrs = append(allErrs, validateMachineControllerSettings(spec, parentFieldPath)...)
-	allErrs = append(allErrs, validateUserClusterWorkloadSettings(spec, parentFieldPath)...)
+	allErrs = append(allErrs, ValidateUserClusterWorkloadSettings(spec.ComponentsOverride.UserClusterWorkloads, parentFieldPath.Child("componentsOverride", "userClusterWorkloads"))...)
 
 	if errs := validateEncryptionConfiguration(spec, parentFieldPath.Child("encryptionConfiguration")); len(errs) > 0 {
 		allErrs = append(allErrs, errs...)
@@ -1448,15 +1448,14 @@ func validateMachineControllerSettings(spec *kubermaticv1.ClusterSpec, fldPath *
 	return allErrs
 }
 
-func validateUserClusterWorkloadSettings(spec *kubermaticv1.ClusterSpec, fldPath *field.Path) field.ErrorList {
+func ValidateUserClusterWorkloadSettings(workloads *kubermaticv1.UserClusterWorkloadSettings, fldPath *field.Path) field.ErrorList {
 	var allErrs field.ErrorList
 
-	workloads := spec.ComponentsOverride.UserClusterWorkloads
 	if workloads == nil {
 		return allErrs
 	}
 
-	tolerationsPath := fldPath.Child("componentsOverride", "userClusterWorkloads", "tolerations")
+	tolerationsPath := fldPath.Child("tolerations")
 	for i, toleration := range workloads.Tolerations {
 		allErrs = append(allErrs, validateToleration(toleration, tolerationsPath.Index(i))...)
 	}

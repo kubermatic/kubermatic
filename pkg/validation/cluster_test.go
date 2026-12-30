@@ -1648,14 +1648,14 @@ func TestValidateUserClusterWorkloadSettings(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			spec := &kubermaticv1.ClusterSpec{}
+			var workloads *kubermaticv1.UserClusterWorkloadSettings
 			if test.toleration != nil {
-				spec.ComponentsOverride.UserClusterWorkloads = &kubermaticv1.UserClusterWorkloadSettings{
+				workloads = &kubermaticv1.UserClusterWorkloadSettings{
 					Tolerations: []corev1.Toleration{*test.toleration},
 				}
 			}
 
-			errs := validateUserClusterWorkloadSettings(spec, nil)
+			errs := ValidateUserClusterWorkloadSettings(workloads, field.NewPath("userClusterWorkloads"))
 
 			if (len(errs) == 0) != test.valid {
 				t.Errorf("Expected valid to be %v, got errors %v", test.valid, errs)
