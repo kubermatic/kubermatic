@@ -105,6 +105,55 @@ func TestReconciliation(t *testing.T) {
 			}},
 		},
 		{
+			name:         "Inherited labels get set when the cluster labels already match",
+			masterClient: namedProjectClientWithLabels(projectName, map[string]string{"foo": "bar"}),
+			seedClient: namedClusterWithInheritedLabels("baz", map[string]string{
+				kubermaticv1.ProjectIDLabelKey: projectName,
+				"foo":                          "bar",
+			}, nil),
+			expectedLabels: map[string]map[string]string{"baz": {
+				kubermaticv1.ProjectIDLabelKey: projectName,
+				"foo":                          "bar",
+			}},
+			expectedInheritedLabels: map[string]map[string]string{"baz": {
+				"foo": "bar",
+			}},
+		},
+		{
+			name:         "Label removed from the project is removed from the inherited labels",
+			masterClient: namedProjectClientWithLabels(projectName, map[string]string{"foo": "bar"}),
+			seedClient: namedClusterWithInheritedLabels("baz", map[string]string{
+				kubermaticv1.ProjectIDLabelKey: projectName,
+				"foo":                          "bar",
+				"stage":                        "dev",
+			}, map[string]string{
+				"foo":   "bar",
+				"stage": "dev",
+			}),
+			expectedLabels: map[string]map[string]string{"baz": {
+				kubermaticv1.ProjectIDLabelKey: projectName,
+				"foo":                          "bar",
+				"stage":                        "dev",
+			}},
+			expectedInheritedLabels: map[string]map[string]string{"baz": {
+				"foo": "bar",
+			}},
+		},
+		{
+			name:         "Last label removed from the project clears the inherited labels",
+			masterClient: namedProjectClientWithLabels(projectName, nil),
+			seedClient: namedClusterWithInheritedLabels("baz", map[string]string{
+				kubermaticv1.ProjectIDLabelKey: projectName,
+				"stage":                        "dev",
+			}, map[string]string{
+				"stage": "dev",
+			}),
+			expectedLabels: map[string]map[string]string{"baz": {
+				kubermaticv1.ProjectIDLabelKey: projectName,
+				"stage":                        "dev",
+			}},
+		},
+		{
 			name: "Absent project is handled gracefully",
 		},
 	}
@@ -171,4 +220,18 @@ func namedClusterWithLabels(name string, labels map[string]string) ctrlruntimecl
 			Labels: labels,
 		},
 	}).Build()
+}
+
+func namedClusterWithInheritedLabels(name string, labels, inheritedLabels map[string]string) ctrlruntimeclient.Client {
+	cluster := &kubermaticv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: labels,
+		},
+		Status: kubermaticv1.ClusterStatus{
+			InheritedLabels: inheritedLabels,
+		},
+	}
+
+	return fake.NewClientBuilder().WithObjects(cluster).WithStatusSubresource(cluster).Build()
 }

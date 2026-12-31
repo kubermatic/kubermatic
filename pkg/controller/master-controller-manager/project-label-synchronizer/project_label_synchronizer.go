@@ -19,6 +19,7 @@ package projectlabelsynchronizer
 import (
 	"context"
 	"fmt"
+	"maps"
 
 	"go.uber.org/zap"
 
@@ -136,11 +137,6 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, requ
 		return nil
 	}
 
-	if len(project.Labels) == 0 {
-		log.Debug("Project has no labels, nothing to do")
-		return nil
-	}
-
 	workerNameLabelSelectorRequirements, _ := r.workerNameLabelSelector.Requirements()
 	projectLabelRequirement, err := labels.NewRequirement(kubermaticv1.ProjectIDLabelKey, selection.Equals, []string{project.Name})
 	if err != nil {
@@ -167,18 +163,24 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, requ
 		for _, cluster := range filteredClusters {
 			log := log.With("cluster", cluster.Name)
 			changed, newClusterLabels := getLabelsForCluster(log, cluster.ObjectMeta.DeepCopy().Labels, project.Labels)
-			if !changed {
-				log.Debug("Labels on cluster are already up to date")
+			if changed {
+				oldCluster := cluster.DeepCopy()
+				cluster.Labels = newClusterLabels
+				log.Debug("Updating labels on cluster")
+				if err := seedClient.Patch(ctx, cluster, ctrlruntimeclient.MergeFrom(oldCluster)); err != nil {
+					errs = append(errs, fmt.Errorf("failed to update cluster %q", cluster.Name))
+				}
+			}
+
+			// Checked separately: the cluster labels can already match the Project labels,
+			// and labels removed from the Project stay in the cluster labels.
+			inheritedLabels := getInheritedLabels(project.Labels)
+			if maps.Equal(cluster.Status.InheritedLabels, inheritedLabels) {
+				log.Debug("Inherited labels on cluster are already up to date")
 				continue
 			}
-			oldCluster := cluster.DeepCopy()
-			cluster.Labels = newClusterLabels
-			log.Debug("Updating labels on cluster")
-			if err := seedClient.Patch(ctx, cluster, ctrlruntimeclient.MergeFrom(oldCluster)); err != nil {
-				errs = append(errs, fmt.Errorf("failed to update cluster %q", cluster.Name))
-			}
 			if err := util.UpdateClusterStatus(ctx, seedClient, cluster, func(c *kubermaticv1.Cluster) {
-				c.Status.InheritedLabels = getInheritedLabels(project.Labels)
+				c.Status.InheritedLabels = inheritedLabels
 			}); err != nil {
 				errs = append(errs, fmt.Errorf("failed to update status on cluster %q: %w", cluster.Name, err))
 			}
@@ -213,9 +215,8 @@ func getLabelsForCluster(
 	clusterLabels map[string]string,
 	projectLabels map[string]string,
 ) (changed bool, newClusterLabels map[string]string) {
-	// They shouldn't be nil as we skip projects without labels
-	// and need a label on the cluster to associate it to a project
-	// but better be safe than panicking.
+	// They shouldn't be nil as we need a label on the cluster to associate
+	// it to a project, but better be safe than panicking.
 	if clusterLabels == nil {
 		clusterLabels = map[string]string{}
 	}
