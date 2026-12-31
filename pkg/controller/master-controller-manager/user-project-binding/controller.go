@@ -53,7 +53,8 @@ const (
 type reconcileSyncProjectBinding struct {
 	ctrlruntimeclient.Client
 
-	log *zap.SugaredLogger
+	apiReader ctrlruntimeclient.Reader
+	log       *zap.SugaredLogger
 }
 
 func Add(ctx context.Context, mgr manager.Manager, log *zap.SugaredLogger) error {
@@ -69,7 +70,8 @@ func Add(ctx context.Context, mgr manager.Manager, log *zap.SugaredLogger) error
 	r := &reconcileSyncProjectBinding{
 		Client: mgr.GetClient(),
 
-		log: log,
+		apiReader: mgr.GetAPIReader(),
+		log:       log,
 	}
 
 	_, err := builder.ControllerManagedBy(mgr).
@@ -250,7 +252,14 @@ func (r *reconcileSyncProjectBinding) getUserForBinding(ctx context.Context, pro
 
 func (r *reconcileSyncProjectBinding) getProjectForBinding(ctx context.Context, projectBinding *kubermaticv1.UserProjectBinding) (*kubermaticv1.Project, error) {
 	project := &kubermaticv1.Project{}
-	err := r.Get(ctx, ctrlruntimeclient.ObjectKey{Name: projectBinding.Spec.ProjectID}, project)
+	key := ctrlruntimeclient.ObjectKey{Name: projectBinding.Spec.ProjectID}
+
+	err := r.Get(ctx, key, project)
+	if apierrors.IsNotFound(err) {
+		// a new project can be missing in the cache for a moment. The caller deletes the
+		// binding if the project does not exist, so ask the API server.
+		err = r.apiReader.Get(ctx, key, project)
+	}
 
 	return project, err
 }
