@@ -67,6 +67,7 @@ func RoleReconciler() (string, reconciling.RoleReconciler) {
 				Resources: []string{"secrets"},
 				ResourceNames: []string{
 					resources.AdminKubeconfigSecretName,
+					resources.ViewerKubeconfigSecretName,
 				},
 				Verbs: []string{"update"},
 			},

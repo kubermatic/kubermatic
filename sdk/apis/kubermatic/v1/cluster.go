@@ -1312,7 +1312,9 @@ type ClusterAddress struct {
 	// InternalName is the seed cluster internal absolute DNS name to the API server
 	// +optional
 	InternalName string `json:"internalURL"`
-	// AdminToken is the token for the kubeconfig, the user can download
+	// Deprecated: AdminToken was the static token used for the admin kubeconfig. This field is no longer used and is
+	// always empty. The admin kubeconfig is based on a ServiceAccount token from the user cluster instead of a static
+	// token.
 	// +optional
 	AdminToken string `json:"adminToken"`
 	// IP is the external IP under which the apiserver is available

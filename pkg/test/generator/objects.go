@@ -380,7 +380,6 @@ func GenCluster(id string, name string, projectID string, creationTime time.Time
 				CloudProviderInfrastructure:  kubermaticv1.HealthStatusUp,
 			},
 			Address: kubermaticv1.ClusterAddress{
-				AdminToken:   "drphc2.g4kq82pnlfqjqt65",
 				ExternalName: "w225mx4z66.asia-east1-a-1.cloud.kubermatic.io",
 				IP:           "35.194.142.199",
 				URL:          "https://w225mx4z66.asia-east1-a-1.cloud.kubermatic.io:31885",

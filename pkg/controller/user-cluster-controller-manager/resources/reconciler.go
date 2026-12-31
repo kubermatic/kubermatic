@@ -19,10 +19,14 @@ package resources
 import (
 	"context"
 	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"net"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -42,6 +46,7 @@ import (
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/gatekeeper"
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/konnectivity"
 	kubestatemetrics "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kube-state-metrics"
+	kubeconfigusers "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubeconfig-users"
 	kubernetesresources "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubernetes"
 	kubernetesdashboard "k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubernetes-dashboard"
 	"k8c.io/kubermatic/v2/pkg/controller/user-cluster-controller-manager/resources/resources/kubesystem"
@@ -69,12 +74,23 @@ import (
 	"k8c.io/reconciler/pkg/reconciling"
 
 	admissionregistrationv1 "k8s.io/api/admissionregistration/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apiserver/pkg/authentication/serviceaccount"
+	"k8s.io/utils/ptr"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+const (
+	// kubeconfigTokenLifetime is the lifetime of the tokens in the admin and viewer kubeconfigs.
+	kubeconfigTokenLifetime = 365 * 24 * time.Hour
+	// kubeconfigTokenMinRemaining is the remaining lifetime below which these tokens are renewed, so that
+	// a freshly downloaded kubeconfig is always valid for at least this long.
+	kubeconfigTokenMinRemaining = kubeconfigTokenLifetime / 2
 )
 
 // Reconcile creates, updates, or deletes Kubernetes resources to match the desired state.
@@ -169,7 +185,7 @@ func (r *reconciler) reconcile(ctx context.Context) error {
 		return err
 	}
 
-	if err := r.reconcileCRDs(ctx, data); err != nil {
+	if err := r.reconcileCRDs(ctx); err != nil {
 		return err
 	}
 
@@ -609,7 +625,7 @@ func (r *reconciler) reconcileClusterRoleBindings(ctx context.Context, data reco
 	return nil
 }
 
-func (r *reconciler) reconcileCRDs(ctx context.Context, data reconcileData) error {
+func (r *reconciler) reconcileCRDs(ctx context.Context) error {
 	c, err := crd.CRDForObject(&appskubermaticv1.ApplicationInstallation{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: appskubermaticv1.SchemeGroupVersion.String(),
@@ -1095,7 +1111,6 @@ func (r *reconciler) reconcileNamespaces(ctx context.Context, data reconcileData
 	for _, creator := range creators {
 		namespace, _ := creator()
 		err := r.reconcileDefaultServiceAccount(ctx, namespace)
-
 		if err != nil {
 			return fmt.Errorf("failed to update default service account: %w", err)
 		}
@@ -1261,6 +1276,165 @@ type reconcileData struct {
 	kubernetesDashboardEnabled  bool
 }
 
+// reconcileKubeconfigUsers reconciles the user cluster resources backing the admin and viewer kubeconfigs,
+// and the kubeconfigs themselves. It is separate from reconcile and only loads the data it needs, so that
+// unrelated failures (e.g. a broken webhook in the user cluster) do not prevent admins from getting the
+// kubeconfig they need to repair the cluster.
+func (r *reconciler) reconcileKubeconfigUsers(ctx context.Context) error {
+	caCert, err := r.caCert(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to get caCert: %w", err)
+	}
+
+	cluster, err := r.getCluster(ctx)
+	if err != nil {
+		return fmt.Errorf("failed to retrieve cluster: %w", err)
+	}
+
+	if err := reconciling.ReconcileServiceAccounts(ctx, kubeconfigusers.ServiceAccountReconcilers(), metav1.NamespaceSystem, r); err != nil {
+		return fmt.Errorf("failed to reconcile kubeconfig ServiceAccounts: %w", err)
+	}
+
+	if err := reconciling.ReconcileClusterRoleBindings(ctx, kubeconfigusers.ClusterRoleBindingReconcilers(), "", r); err != nil {
+		return fmt.Errorf("failed to reconcile kubeconfig ClusterRoleBindings: %w", err)
+	}
+
+	return r.reconcileSeedKubeconfigs(ctx, reconcileData{caCert: caCert, cluster: cluster})
+}
+
+// reconcileSeedKubeconfigs writes the admin and viewer kubeconfigs, which users can download, into the
+// cluster namespace on the seed. A failure for one of them does not block the other.
+func (r *reconciler) reconcileSeedKubeconfigs(ctx context.Context, data reconcileData) error {
+	return errors.Join(
+		r.reconcileSeedKubeconfig(ctx, data, resources.AdminKubeconfigSecretName, resources.AdminKubeconfigServiceAccountName),
+		r.reconcileSeedKubeconfig(ctx, data, resources.ViewerKubeconfigSecretName, resources.ViewerKubeconfigServiceAccountName),
+	)
+}
+
+// reconcileSeedKubeconfig writes a kubeconfig that authenticates as the given ServiceAccount of the user
+// cluster. The token is stored only in the kubeconfig on the seed. It is kept as long as it is usable,
+// otherwise a new one is requested.
+func (r *reconciler) reconcileSeedKubeconfig(ctx context.Context, data reconcileData, secretName, serviceAccountName string) error {
+	sa := &corev1.ServiceAccount{}
+	if err := r.Get(ctx, types.NamespacedName{Namespace: metav1.NamespaceSystem, Name: serviceAccountName}, sa); err != nil {
+		if apierrors.IsNotFound(err) {
+			// The ServiceAccount was just deleted, which triggers another reconciliation.
+			return nil
+		}
+		return fmt.Errorf("failed to get ServiceAccount %s: %w", serviceAccountName, err)
+	}
+
+	secret := &corev1.Secret{}
+	if err := r.seedClient.Get(ctx, types.NamespacedName{Namespace: r.namespace, Name: secretName}, secret); ctrlruntimeclient.IgnoreNotFound(err) != nil {
+		return fmt.Errorf("failed to get kubeconfig Secret %s: %w", secretName, err)
+	}
+
+	issuer := resources.GetServiceAccountIssuer(data.cluster)
+
+	token, expiration, usable := resources.GetKubeconfigToken(secret)
+	if usable {
+		var err error
+		usable, err = r.isKubeconfigTokenUsable(ctx, sa, issuer, token, expiration)
+		if err != nil {
+			return fmt.Errorf("failed to review the token in kubeconfig Secret %s: %w", secretName, err)
+		}
+	}
+
+	if !usable {
+		var err error
+		token, expiration, err = r.requestKubeconfigToken(ctx, sa, issuer)
+		if err != nil {
+			return fmt.Errorf("failed to request a token for ServiceAccount %s: %w", serviceAccountName, err)
+		}
+		r.log.Infow("Issued new kubeconfig token", "secret", secretName, "expiration", expiration)
+	}
+
+	creators := []reconciling.NamedSecretReconcilerFactory{
+		resources.TokenKubeconfigReconciler(secretName, data.caCert.Cert, data.cluster.Status.Address.URL, data.cluster.Name, token, expiration),
+	}
+	if err := reconciling.ReconcileSecrets(ctx, creators, r.namespace, r.seedClient); err != nil {
+		return fmt.Errorf("failed to reconcile kubeconfig Secrets in seed namespace %s: %w", r.namespace, err)
+	}
+
+	return nil
+}
+
+// isKubeconfigTokenUsable returns whether the token is not about to expire, was issued by the given issuer,
+// is accepted by the apiserver and belongs to the given ServiceAccount.
+func (r *reconciler) isKubeconfigTokenUsable(ctx context.Context, sa *corev1.ServiceAccount, issuer, token string, expiration time.Time) (bool, error) {
+	if time.Until(expiration) < kubeconfigTokenMinRemaining {
+		return false, nil
+	}
+
+	// After the issuer has changed, old apiserver pods still accept the token until they are replaced, so
+	// the TokenReview alone cannot detect this.
+	if tokenIssuer, err := getTokenIssuer(token); err != nil || tokenIssuer != issuer {
+		return false, nil //nolint:nilerr // an unreadable token is replaced
+	}
+
+	// The apiserver rejects the token if, for example, the ServiceAccount was recreated.
+	review := &authenticationv1.TokenReview{
+		Spec: authenticationv1.TokenReviewSpec{Token: token},
+	}
+	if err := r.Create(ctx, review); err != nil {
+		return false, err
+	}
+
+	// The apiserver caches successful authentications for a few seconds, so it can still accept the token of
+	// a ServiceAccount that was deleted to revoke the kubeconfig. The UID tells the ServiceAccounts apart.
+	return review.Status.Authenticated &&
+		review.Status.User.Username == serviceaccount.MakeUsername(sa.Namespace, sa.Name) &&
+		review.Status.User.UID == string(sa.UID), nil
+}
+
+// requestKubeconfigToken issues a new token for the given ServiceAccount. It returns an error if the token
+// does not have the expected issuer, i.e. if it was issued by an apiserver pod that is yet to be replaced
+// after the issuer has changed. The reconciliation is then retried until the new apiserver is available.
+func (r *reconciler) requestKubeconfigToken(ctx context.Context, sa *corev1.ServiceAccount, issuer string) (string, time.Time, error) {
+	request := &authenticationv1.TokenRequest{
+		// With the UID, the request fails if the ServiceAccount has been recreated in the meantime.
+		ObjectMeta: metav1.ObjectMeta{UID: sa.UID},
+		Spec: authenticationv1.TokenRequestSpec{
+			ExpirationSeconds: ptr.To(int64(kubeconfigTokenLifetime / time.Second)),
+		},
+	}
+	if err := r.SubResource("token").Create(ctx, sa, request); err != nil {
+		return "", time.Time{}, err
+	}
+
+	tokenIssuer, err := getTokenIssuer(request.Status.Token)
+	if err != nil {
+		return "", time.Time{}, fmt.Errorf("failed to determine token issuer: %w", err)
+	}
+	if tokenIssuer != issuer {
+		return "", time.Time{}, fmt.Errorf("apiserver still uses issuer %q, expected %q", tokenIssuer, issuer)
+	}
+
+	return request.Status.Token, request.Status.ExpirationTimestamp.Time, nil
+}
+
+// getTokenIssuer returns the issuer of a JWT without verifying the token.
+func getTokenIssuer(token string) (string, error) {
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		return "", errors.New("token is not a JWT")
+	}
+
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return "", fmt.Errorf("failed to decode token payload: %w", err)
+	}
+
+	claims := struct {
+		Issuer string `json:"iss"`
+	}{}
+	if err := json.Unmarshal(payload, &claims); err != nil {
+		return "", fmt.Errorf("failed to parse token payload: %w", err)
+	}
+
+	return claims.Issuer, nil
+}
+
 func (r *reconciler) ensureOPAIntegrationIsRemoved(ctx context.Context) error {
 	resources, err := gatekeeper.GetResourcesToRemoveOnDelete()
 	if err != nil {
@@ -1284,7 +1458,8 @@ func (r *reconciler) ensureOPAExperimentalMutationWebhookIsRemoved(ctx context.C
 	if err := r.Delete(ctx, &admissionregistrationv1.MutatingWebhookConfiguration{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: resources.GatekeeperMutatingWebhookConfigurationName,
-		}}); err != nil && !apierrors.IsNotFound(err) {
+		},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("failed to remove Mutation Webhook: %w", err)
 	}
 	return nil

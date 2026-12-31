@@ -383,7 +383,6 @@ func createClusterObject(version semverlib.Version, cloudSpec kubermaticv1.Cloud
 			Address: kubermaticv1.ClusterAddress{
 				ExternalName: "jh8j81chn.europe-west3-c.dev.kubermatic.io",
 				IP:           "35.198.93.90",
-				AdminToken:   "6hzr76.u8txpkk4vhgmtgdp",
 				InternalName: "apiserver-external.cluster-de-test-01.svc.cluster.local.",
 				URL:          "https://jh8j81chn.europe-west3-c.dev.kubermatic.io:30000",
 				Port:         30000,
@@ -461,13 +460,6 @@ func TestLoadFiles(t *testing.T) {
 								ObjectMeta: metav1.ObjectMeta{
 									ResourceVersion: "123456",
 									Name:            metricsserver.ServingCertSecretName,
-									Namespace:       cluster.Status.NamespaceName,
-								},
-							},
-							&corev1.Secret{
-								ObjectMeta: metav1.ObjectMeta{
-									ResourceVersion: "123456",
-									Name:            resources.TokensSecretName,
 									Namespace:       cluster.Status.NamespaceName,
 								},
 							},

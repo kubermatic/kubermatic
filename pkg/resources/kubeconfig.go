@@ -19,6 +19,7 @@ package resources
 import (
 	"crypto/x509"
 	"fmt"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -39,62 +40,17 @@ const (
 	kubeconfigDefaultAuthInfoKey = "default"
 )
 
-type adminKubeconfigReconcilerData interface {
-	Cluster() *kubermaticv1.Cluster
-	GetRootCA() (*triple.KeyPair, error)
-}
-
-// AdminKubeconfigReconciler returns a function to create/update the secret with the admin kubeconfig.
-func AdminKubeconfigReconciler(data adminKubeconfigReconcilerData) reconciling.NamedSecretReconcilerFactory {
+// TokenKubeconfigReconciler returns a function to create/update a secret containing a kubeconfig
+// that authenticates using the given bearer token (e.g. a ServiceAccount token from the user cluster).
+// The expiration of the token is stored in an annotation, see GetKubeconfigToken.
+func TokenKubeconfigReconciler(name string, caCert *x509.Certificate, server, clusterName, token string, expiration time.Time) reconciling.NamedSecretReconcilerFactory {
 	return func() (string, reconciling.SecretReconciler) {
-		return AdminKubeconfigSecretName, func(se *corev1.Secret) (*corev1.Secret, error) {
+		return name, func(se *corev1.Secret) (*corev1.Secret, error) {
 			if se.Data == nil {
 				se.Data = map[string][]byte{}
 			}
 
-			ca, err := data.GetRootCA()
-			if err != nil {
-				return nil, fmt.Errorf("failed to get cluster ca: %w", err)
-			}
-
-			address := data.Cluster().Status.Address
-			config := GetBaseKubeconfig(ca.Cert, address.URL, data.Cluster().Name)
-			config.AuthInfos = map[string]*clientcmdapi.AuthInfo{
-				kubeconfigDefaultAuthInfoKey: {
-					Token: address.AdminToken,
-				},
-			}
-
-			b, err := clientcmd.Write(*config)
-			if err != nil {
-				return nil, err
-			}
-
-			se.Data[KubeconfigSecretKey] = b
-
-			return se, nil
-		}
-	}
-}
-
-// ViewerKubeconfigReconciler returns a function to create/update the secret with the viewer kubeconfig.
-func ViewerKubeconfigReconciler(data *TemplateData) reconciling.NamedSecretReconcilerFactory {
-	return func() (string, reconciling.SecretReconciler) {
-		return ViewerKubeconfigSecretName, func(se *corev1.Secret) (*corev1.Secret, error) {
-			if se.Data == nil {
-				se.Data = map[string][]byte{}
-			}
-
-			ca, err := data.GetRootCA()
-			if err != nil {
-				return nil, fmt.Errorf("failed to get cluster ca: %w", err)
-			}
-
-			config := GetBaseKubeconfig(ca.Cert, data.Cluster().Status.Address.URL, data.Cluster().Name)
-			token, err := data.GetViewerToken()
-			if err != nil {
-				return nil, fmt.Errorf("failed to get token: %w", err)
-			}
+			config := GetBaseKubeconfig(caCert, server, clusterName)
 			config.AuthInfos = map[string]*clientcmdapi.AuthInfo{
 				kubeconfigDefaultAuthInfoKey: {
 					Token: token,
@@ -108,9 +64,45 @@ func ViewerKubeconfigReconciler(data *TemplateData) reconciling.NamedSecretRecon
 
 			se.Data[KubeconfigSecretKey] = b
 
+			if se.Annotations == nil {
+				se.Annotations = map[string]string{}
+			}
+			se.Annotations[KubeconfigTokenExpirationAnnotation] = expiration.UTC().Format(time.RFC3339)
+
 			return se, nil
 		}
 	}
+}
+
+// GetKubeconfigToken returns the token and its expiration from a secret created by TokenKubeconfigReconciler.
+// It returns false if the secret does not contain a readable token and expiration.
+func GetKubeconfigToken(se *corev1.Secret) (token string, expiration time.Time, ok bool) {
+	expiration, err := time.Parse(time.RFC3339, se.Annotations[KubeconfigTokenExpirationAnnotation])
+	if err != nil {
+		return "", time.Time{}, false
+	}
+
+	config, err := clientcmd.Load(se.Data[KubeconfigSecretKey])
+	if err != nil {
+		return "", time.Time{}, false
+	}
+
+	authInfo := config.AuthInfos[kubeconfigDefaultAuthInfoKey]
+	if authInfo == nil || authInfo.Token == "" {
+		return "", time.Time{}, false
+	}
+
+	return authInfo.Token, expiration, true
+}
+
+// GetServiceAccountIssuer returns the issuer of the ServiceAccount tokens in the user cluster. The
+// apiserver only accepts tokens from this issuer.
+func GetServiceAccountIssuer(cluster *kubermaticv1.Cluster) string {
+	if saConfig := cluster.Spec.ServiceAccount; saConfig != nil && saConfig.Issuer != "" {
+		return saConfig.Issuer
+	}
+
+	return cluster.Status.Address.URL
 }
 
 type internalKubeconfigReconcilerData interface {

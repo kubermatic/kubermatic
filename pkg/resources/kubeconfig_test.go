@@ -21,6 +21,7 @@ import (
 	"encoding/pem"
 	"net"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
@@ -30,6 +31,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 func TestGetBaseKubeconfig(t *testing.T) {
@@ -133,4 +135,106 @@ func checkKubeConfigRegeneration(t *testing.T, orgs []string) {
 	assert.NotNil(t, secret2)
 	// kubeconfig should be unmodified
 	assert.Equal(t, string(secret.Data[KubeconfigSecretKey]), string(secret2.Data[KubeconfigSecretKey]))
+}
+
+func TestTokenKubeconfigReconciler(t *testing.T) {
+	ca, err := triple.NewCA("test-ca")
+	if err != nil {
+		t.Fatalf("Failed to generate test root ca: %v", err)
+	}
+
+	const (
+		server      = "https://cluster.example.com:6443"
+		clusterName = "abcd1234"
+		token       = "the-token"
+	)
+	expiration := time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)
+
+	name, reconcile := TokenKubeconfigReconciler(AdminKubeconfigSecretName, ca.Cert, server, clusterName, token, expiration)()
+	assert.Equal(t, AdminKubeconfigSecretName, name)
+
+	secret, err := reconcile(&corev1.Secret{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	config, err := clientcmd.Load(secret.Data[KubeconfigSecretKey])
+	if err != nil {
+		t.Fatalf("Failed to load kubeconfig: %v", err)
+	}
+
+	assert.Equal(t, clusterName, config.CurrentContext)
+	assert.Equal(t, server, config.Clusters[clusterName].Server)
+	assert.Equal(t, triple.EncodeCertPEM(ca.Cert), config.Clusters[clusterName].CertificateAuthorityData)
+
+	authInfo := config.AuthInfos[config.Contexts[clusterName].AuthInfo]
+	if authInfo == nil {
+		t.Fatal("Expected kubeconfig to contain an AuthInfo for the current context")
+	}
+	assert.Equal(t, token, authInfo.Token)
+	assert.Empty(t, authInfo.ClientCertificateData)
+	assert.Empty(t, authInfo.ClientKeyData)
+
+	// Reconciling again must result in the same kubeconfig.
+	secret2, err := reconcile(secret.DeepCopy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	assert.Equal(t, string(secret.Data[KubeconfigSecretKey]), string(secret2.Data[KubeconfigSecretKey]))
+
+	assert.Equal(t, "2030-01-02T03:04:05Z", secret.Annotations[KubeconfigTokenExpirationAnnotation])
+
+	gotToken, gotExpiration, ok := GetKubeconfigToken(secret)
+	assert.True(t, ok)
+	assert.Equal(t, token, gotToken)
+	assert.Equal(t, expiration, gotExpiration)
+
+	for name, modify := range map[string]func(*corev1.Secret){
+		"missing expiration": func(s *corev1.Secret) { s.Annotations = nil },
+		"invalid expiration": func(s *corev1.Secret) { s.Annotations[KubeconfigTokenExpirationAnnotation] = "invalid" },
+		"missing kubeconfig": func(s *corev1.Secret) { s.Data = nil },
+		"invalid kubeconfig": func(s *corev1.Secret) { s.Data[KubeconfigSecretKey] = []byte("invalid") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			broken := secret.DeepCopy()
+			modify(broken)
+			_, _, ok := GetKubeconfigToken(broken)
+			assert.False(t, ok)
+		})
+	}
+}
+
+func TestGetServiceAccountIssuer(t *testing.T) {
+	const clusterURL = "https://abcd1234.example.com:6443"
+
+	testCases := []struct {
+		name     string
+		settings *kubermaticv1.ServiceAccountSettings
+		expected string
+	}{
+		{
+			name:     "no ServiceAccount settings",
+			expected: clusterURL,
+		},
+		{
+			name:     "empty issuer",
+			settings: &kubermaticv1.ServiceAccountSettings{APIAudiences: []string{"audience"}},
+			expected: clusterURL,
+		},
+		{
+			name:     "explicit issuer",
+			settings: &kubermaticv1.ServiceAccountSettings{Issuer: "https://issuer.example.com"},
+			expected: "https://issuer.example.com",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := &kubermaticv1.Cluster{
+				Spec:   kubermaticv1.ClusterSpec{ServiceAccount: tc.settings},
+				Status: kubermaticv1.ClusterStatus{Address: kubermaticv1.ClusterAddress{URL: clusterURL}},
+			}
+			assert.Equal(t, tc.expected, GetServiceAccountIssuer(cluster))
+		})
+	}
 }

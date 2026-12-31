@@ -106,7 +106,7 @@ func EncryptionJobCreator(data encryptionData, cluster *kubermaticv1.Cluster, se
 							Name: "kubeconfig",
 							VolumeSource: corev1.VolumeSource{
 								Secret: &corev1.SecretVolumeSource{
-									SecretName: resources.AdminKubeconfigSecretName,
+									SecretName: resources.InternalUserClusterAdminKubeconfigSecretName,
 								},
 							},
 						},

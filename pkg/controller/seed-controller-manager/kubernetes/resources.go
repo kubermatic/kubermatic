@@ -208,6 +208,12 @@ func (r *Reconciler) ensureResourcesAreDeployed(ctx context.Context, cluster *ku
 		return nil, err
 	}
 
+	// Remove the secrets that backed the static token file of the apiserver (--token-auth-file),
+	// which is no longer used. This waits until the apiserver has been rolled out without them.
+	if err := r.ensureLegacyTokenSecretsAreRemoved(ctx, data); err != nil {
+		return nil, err
+	}
+
 	// This code supports switching between OpenVPN and Konnectivity setup (in both directions).
 	// It can be removed one release after deprecating OpenVPN.
 	if cluster.Spec.ClusterNetwork.KonnectivityEnabled != nil && *cluster.Spec.ClusterNetwork.KonnectivityEnabled {
@@ -620,10 +626,6 @@ func (r *Reconciler) GetSecretReconcilers(ctx context.Context, data *resources.T
 		resources.GetInternalKubeconfigReconciler(namespace, resources.KubeStateMetricsKubeconfigSecretName, resources.KubeStateMetricsCertUsername, nil, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
 		resources.GetInternalKubeconfigReconciler(namespace, resources.InternalUserClusterAdminKubeconfigSecretName, resources.InternalUserClusterAdminKubeconfigCertUsername, []string{"system:masters"}, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
 		resources.GetInternalKubeconfigReconciler(namespace, resources.VMwareCloudDirectorCSIKubeconfigSecretName, resources.VMwareCloudDirectorCSICertUsername, nil, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
-		resources.AdminKubeconfigReconciler(data),
-		apiserver.TokenViewerReconciler(),
-		apiserver.TokenUsersReconciler(data),
-		resources.ViewerKubeconfigReconciler(data),
 
 		// OSM
 		resources.GetInternalKubeconfigReconciler(namespace, resources.OperatingSystemManagerWebhookKubeconfigSecretName, resources.OperatingSystemManagerWebhookCertUsername, nil, data, r.log, certificates.ClusterCertificateKeyConfigGetter(data)),
@@ -1375,6 +1377,55 @@ func (r *Reconciler) ensureCSIDriverResourcesAreRemoved(ctx context.Context, dat
 			return fmt.Errorf("failed to ensure CSI driver resources are removed/not present: %w", err)
 		}
 	}
+	return nil
+}
+
+// ensureLegacyTokenSecretsAreRemoved removes the legacy token Secrets once the apiserver rollout is
+// complete. Until then, old apiserver pods can still be restarted and need to mount the tokens Secret.
+// An incomplete rollout is not an error; the next change to the Deployment triggers another reconciliation.
+func (r *Reconciler) ensureLegacyTokenSecretsAreRemoved(ctx context.Context, data *resources.TemplateData) error {
+	key := types.NamespacedName{
+		Name:      resources.ApiserverDeploymentName,
+		Namespace: data.Cluster().Status.NamespaceName,
+	}
+
+	deployment := &appsv1.Deployment{}
+	if err := r.Get(ctx, key, deployment); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("failed to get apiserver Deployment: %w", err)
+	}
+
+	// The cache might still return the Deployment from before the update, which looks fully rolled out.
+	for _, volume := range deployment.Spec.Template.Spec.Volumes {
+		if volume.Secret != nil && volume.Secret.SecretName == resources.LegacyTokensSecretName {
+			return nil
+		}
+	}
+
+	complete, err := kuberneteshelper.IsDeploymentRolloutComplete(deployment, 0)
+	if err != nil {
+		// Do not return the error, a stuck rollout must not block the remaining reconciling.
+		r.log.Debugw("Apiserver rollout failed, keeping legacy token secrets", "cluster", data.Cluster().Name, zap.Error(err))
+		return nil
+	}
+	if !complete {
+		return nil
+	}
+
+	for _, name := range []string{resources.LegacyTokensSecretName, resources.LegacyViewerTokenSecretName} {
+		secret := &corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: data.Cluster().Status.NamespaceName,
+			},
+		}
+		if err := r.Delete(ctx, secret); err != nil && !apierrors.IsNotFound(err) {
+			return fmt.Errorf("failed to remove legacy token secret %q: %w", name, err)
+		}
+	}
+
 	return nil
 }
 

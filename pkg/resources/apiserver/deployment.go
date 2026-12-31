@@ -342,7 +342,6 @@ func getApiserverFlags(
 		"--enable-admission-plugins", strings.Join(sets.List(admissionPlugins), ","),
 		"--admission-control-config-file", "/etc/kubernetes/adm-control/admission-control.yaml",
 		"--external-hostname", address.ExternalName,
-		"--token-auth-file", "/etc/kubernetes/tokens/tokens.csv",
 		"--enable-bootstrap-token-auth",
 		"--service-account-key-file", serviceAccountKeyFile,
 		"--service-cluster-ip-range", strings.Join(cluster.Spec.ClusterNetwork.Services.CIDRBlocks, ","),
@@ -406,15 +405,9 @@ func getApiserverFlags(
 	// explicitly enabled in the cluster object
 	var audiences []string
 
-	issuer := address.URL
-	if saConfig := cluster.Spec.ServiceAccount; saConfig != nil {
-		if saConfig.Issuer != "" {
-			issuer = saConfig.Issuer
-		}
-
-		if len(saConfig.APIAudiences) > 0 {
-			audiences = saConfig.APIAudiences
-		}
+	issuer := resources.GetServiceAccountIssuer(cluster)
+	if saConfig := cluster.Spec.ServiceAccount; saConfig != nil && len(saConfig.APIAudiences) > 0 {
+		audiences = saConfig.APIAudiences
 	}
 
 	if len(audiences) == 0 {
@@ -531,11 +524,6 @@ func getVolumeMounts(data *resources.TemplateData, isEncryptionEnabled, isAuditW
 		{
 			MountPath: "/etc/kubernetes/tls",
 			Name:      resources.ApiserverTLSSecretName,
-			ReadOnly:  true,
-		},
-		{
-			Name:      resources.TokensSecretName,
-			MountPath: "/etc/kubernetes/tokens",
 			ReadOnly:  true,
 		},
 		{
@@ -660,14 +648,6 @@ func getVolumes(data *resources.TemplateData, isEncryptionEnabled, isAuditEnable
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
 					SecretName: resources.ApiserverTLSSecretName,
-				},
-			},
-		},
-		{
-			Name: resources.TokensSecretName,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: resources.TokensSecretName,
 				},
 			},
 		},

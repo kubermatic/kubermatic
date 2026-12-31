@@ -38,7 +38,6 @@ spec:
         kube-apiserver-egress-configmap-revision: "123456"
         kubelet-client-certificates-secret-revision: "123456"
         service-account-key-secret-revision: "123456"
-        tokens-secret-revision: "123456"
     spec:
       automountServiceAccountToken: true
       containers:
@@ -125,8 +124,6 @@ spec:
         - /etc/kubernetes/adm-control/admission-control.yaml
         - --external-hostname
         - jh8j81chn.europe-west3-c.dev.kubermatic.io
-        - --token-auth-file
-        - /etc/kubernetes/tokens/tokens.csv
         - --enable-bootstrap-token-auth
         - --service-account-key-file
         - /etc/kubernetes/service-account-key/sa.key
@@ -244,9 +241,6 @@ spec:
         - mountPath: /etc/kubernetes/tls
           name: apiserver-tls
           readOnly: true
-        - mountPath: /etc/kubernetes/tokens
-          name: tokens
-          readOnly: true
         - mountPath: /etc/kubernetes/kubelet
           name: kubelet-client-certificates
           readOnly: true
@@ -311,9 +305,6 @@ spec:
       - name: apiserver-tls
         secret:
           secretName: apiserver-tls
-      - name: tokens
-        secret:
-          secretName: tokens
       - name: kubelet-client-certificates
         secret:
           secretName: kubelet-client-certificates

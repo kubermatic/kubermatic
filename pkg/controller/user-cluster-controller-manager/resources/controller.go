@@ -290,7 +290,10 @@ func (r *reconciler) Reconcile(ctx context.Context, request reconcile.Request) (
 		return reconcile.Result{}, nil
 	}
 
-	if err := r.reconcile(ctx); err != nil {
+	// Neither of these must block the other: the kubeconfigs are needed to repair a broken cluster, and
+	// reconciling the remaining resources might fix what prevents the kubeconfigs from being reconciled.
+	kubeconfigErr := r.reconcileKubeconfigUsers(ctx)
+	if err := errors.Join(kubeconfigErr, r.reconcile(ctx)); err != nil {
 		return reconcile.Result{}, err
 	}
 

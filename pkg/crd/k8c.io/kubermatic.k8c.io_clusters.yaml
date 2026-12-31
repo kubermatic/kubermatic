@@ -4995,7 +4995,10 @@ spec:
                   description: Address contains the IPs/URLs to access the cluster control plane.
                   properties:
                     adminToken:
-                      description: AdminToken is the token for the kubeconfig, the user can download
+                      description: |-
+                        Deprecated: AdminToken was the static token used for the admin kubeconfig. This field is no longer used and is
+                        always empty. The admin kubeconfig is based on a ServiceAccount token from the user cluster instead of a static
+                        token.
                       type: string
                     apiServerExternalAddress:
                       description: |-

@@ -39,13 +39,14 @@ if [ -z "${OWNER_EMAIL:-}" ]; then
 fi
 
 # We cannot use the `admin-kubeconfig` secret because the user-cluster-controller-manager is
-# the one creating it in case of openshift. So we just use the internal kubeconfig and replace
-# the apiserver url
+# the one creating it. So we just use the internal kubeconfig and replace the apiserver url
+# with the external one.
 KUBECONFIG_USERCLUSTER_CONTROLLER_FILE=$(mktemp)
-kubectl --namespace "$NAMESPACE" get secret admin-kubeconfig --output json |
+kubectl --namespace "$NAMESPACE" get secret internal-admin-kubeconfig --output json |
   jq '.data.kubeconfig' -r |
   base64 -d \
     > $KUBECONFIG_USERCLUSTER_CONTROLLER_FILE
+kubectl --kubeconfig "$KUBECONFIG_USERCLUSTER_CONTROLLER_FILE" config set-cluster "$CLUSTER_NAME" --server "$CLUSTER_URL" > /dev/null
 echo "Using kubeconfig $KUBECONFIG_USERCLUSTER_CONTROLLER_FILE"
 
 SEED_KUBECONFIG=$(mktemp)
