@@ -1,163 +1,176 @@
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/distributor/poddisruptionbudget-distributor.yaml
+# Source: loki-distributed/charts/loki/templates/distributor/poddisruptionbudget-distributor.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: release-name-loki-distributed-distributor
+  name: loki-distributed-distributor
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: distributor
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: loki-distributed
+      app.kubernetes.io/name: loki
       app.kubernetes.io/instance: release-name
       app.kubernetes.io/component: distributor
   maxUnavailable: 1
 
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/ingester/poddisruptionbudget-ingester.yaml
+# Source: loki-distributed/charts/loki/templates/ingester/poddisruptionbudget-ingester.yaml
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:
-  name: release-name-loki-distributed-ingester
+  name: loki-distributed-ingester
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: ingester
 spec:
   selector:
     matchLabels:
-      app.kubernetes.io/name: loki-distributed
+      app.kubernetes.io/name: loki
       app.kubernetes.io/instance: release-name
       app.kubernetes.io/component: ingester
+    
+    matchExpressions:
+      - key: rollout-group
+        operator: NotIn
+        values:
+          - 'ingester'
   maxUnavailable: 1
 
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/serviceaccount.yaml
+# Source: loki-distributed/charts/loki/templates/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: release-name-loki-distributed
+  name: loki-distributed
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
 automountServiceAccountToken: true
 
-
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/configmap.yaml
+# Source: loki-distributed/charts/loki/templates/config.yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: release-name-loki-distributed
+  name: loki
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
 data:
   config.yaml: |
+    
     analytics:
       reporting_enabled: false
     auth_enabled: true
+    bloom_build:
+      builder:
+        planner_address: loki-distributed-bloom-planner-headless.default.svc.cluster.local:9095
+      enabled: false
+    bloom_gateway:
+      client:
+        addresses: dnssrvnoa+_grpc._tcp.loki-distributed-bloom-gateway-headless.default.svc.cluster.local
+      enabled: false
     chunk_store_config:
       chunk_cache_config:
-        embedded_cache:
-          enabled: false
+        background:
+          writeback_buffer: 500000
+          writeback_goroutines: 1
+          writeback_size_limit: 500MB
+        default_validity: 0s
+        memcached:
+          batch_size: 4
+          parallelism: 5
         memcached_client:
-          addresses: dnssrv+_memcached-client._tcp.release-name-loki-distributed-memcached-chunks.default.svc.cluster.local
+          addresses: dnssrvnoa+_memcached-client._tcp.loki-distributed-chunks-cache.default.svc.cluster.local
           consistent_hash: true
-      max_look_back_period: 0s
-      write_dedupe_cache_config:
-        memcached_client:
-          addresses: dnssrv+_memcached-client._tcp.release-name-loki-distributed-memcached-index-writes.default.svc.cluster.local
-          consistent_hash: true
+          max_idle_conns: 72
+          timeout: 2000ms
     common:
-      compactor_address: http://release-name-loki-distributed-compactor:3100
+      compactor_grpc_address: 'loki-distributed-compactor.default.svc.cluster.local:9095'
+      path_prefix: /var/loki
+      replication_factor: 3
+      storage:
+        s3:
+          bucketnames: ""
+          endpoint: minio:9000
+          insecure: true
+          s3forcepathstyle: true
     compactor:
-      shared_store: aws
+      delete_request_store: aws
+      retention_enabled: false
       working_directory: /tmp/loki/compactor
-    distributor:
-      ring:
-        kvstore:
-          store: memberlist
     frontend:
-      compress_responses: true
-      log_queries_longer_than: 5s
-      tail_proxy_url: http://release-name-loki-distributed-querier:3100
+      scheduler_address: loki-distributed-query-scheduler.default.svc.cluster.local:9095
+      tail_proxy_url: http://loki-distributed-querier.default.svc.cluster.local:3100
     frontend_worker:
-      frontend_address: release-name-loki-distributed-query-frontend-headless:9095
+      scheduler_address: loki-distributed-query-scheduler.default.svc.cluster.local:9095
+    index_gateway:
+      mode: simple
     ingester:
-      chunk_block_size: 262144
       chunk_encoding: snappy
-      chunk_idle_period: 30m
-      chunk_retain_period: 1m
-      lifecycler:
-        ring:
-          kvstore:
-            store: memberlist
-          replication_factor: 3
-      max_transfer_retries: 0
-      wal:
-        dir: /var/loki/wal
-    ingester_client:
-      grpc_client_config:
-        grpc_compression: gzip
     limits_config:
-      enforce_metric_name: false
+      allow_structured_metadata: false
       max_cache_freshness_per_query: 10m
+      max_label_names_per_series: 40
+      query_timeout: 300s
       reject_old_samples: false
       reject_old_samples_max_age: 168h
       split_queries_by_interval: 15m
+      volume_enabled: true
     memberlist:
       cluster_label: ""
       join_members:
-      - release-name-loki-distributed-memberlist
+      - loki-distributed-memberlist.default.svc.cluster.local
+    pattern_ingester:
+      enabled: false
+    querier:
+      max_concurrent: 10
     query_range:
       align_queries_with_step: true
       cache_results: true
-      max_retries: 5
       results_cache:
         cache:
+          background:
+            writeback_buffer: 500000
+            writeback_goroutines: 1
+            writeback_size_limit: 500MB
+          default_validity: 12h
           memcached_client:
-            addresses: dnssrv+_memcached-client._tcp.release-name-loki-distributed-memcached-frontend.default.svc.cluster.local
+            addresses: dnssrvnoa+_memcached-client._tcp.loki-distributed-results-cache.default.svc.cluster.local
             consistent_hash: true
+            timeout: 500ms
+            update_interval: 1m
     ruler:
       alertmanager_url: http://_http-metrics._tcp.cortex-alertmanager-headless/api/prom/alertmanager/
       enable_alertmanager_v2: true
       enable_api: true
-      external_url: https://alertmanager.xx
-      ring:
-        kvstore:
-          store: memberlist
-      rule_path: /tmp/loki/scratch
       storage:
-        local:
-          directory: /etc/loki/rules
         s3:
           bucketnames: loki-ruler
           endpoint: minio:9000
           insecure: true
           s3forcepathstyle: true
         type: s3
+      wal:
+        dir: /var/loki/ruler-wal
     runtime_config:
-      file: /var/loki-distributed-runtime/runtime.yaml
+      file: /etc/loki/runtime-config/runtime-config.yaml
     schema_config:
       configs:
       - chunks:
@@ -171,360 +184,376 @@ data:
         schema: v11
         store: boltdb-shipper
     server:
+      grpc_listen_port: 9095
       http_listen_port: 3100
+      http_server_read_timeout: 600s
+      http_server_write_timeout: 600s
     storage_config:
       aws:
         bucketnames: loki
         endpoint: minio:9000
         insecure: true
         s3forcepathstyle: true
+      bloom_shipper:
+        working_directory: /var/loki/data/bloomshipper
       boltdb_shipper:
         active_index_directory: /var/loki/index
         cache_location: /var/loki/cache
         cache_ttl: 168h
-        shared_store: aws
-      filesystem:
-        directory: /var/loki/chunks
-      index_queries_cache_config:
-        memcached_client:
-          addresses: dnssrv+_memcached-client._tcp.release-name-loki-distributed-memcached-index-queries.default.svc.cluster.local
-          consistent_hash: true
-    table_manager:
-      creation_grace_period: 3h
-      poll_interval: 10m
-      retention_deletes_enabled: false
-      retention_period: 0s
+        index_gateway_client:
+          server_address: dns+loki-distributed-index-gateway-headless.default.svc.cluster.local:9095
+      hedging:
+        at: 250ms
+        max_per_second: 20
+        up_to: 3
+      tsdb_shipper:
+        index_gateway_client:
+          server_address: dns+loki-distributed-index-gateway-headless.default.svc.cluster.local:9095
+      use_thanos_objstore: false
+    tracing:
+      enabled: false
+
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/runtime-configmap.yaml
+# Source: loki-distributed/charts/loki/templates/runtime-configmap.yaml
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: release-name-loki-distributed-runtime
+  name: loki-runtime
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
 data:
-  runtime.yaml: |
-    
+  runtime-config.yaml: |
     {}
 
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/compactor/service-compactor.yaml
+# Source: loki-distributed/charts/loki/templates/backend/clusterrole.yaml
+kind: ClusterRole
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+  name: loki-distributed-clusterrole
+rules:
+- apiGroups: [""] # "" indicates the core API group
+  resources: ["configmaps", "secrets"]
+  verbs: ["get", "watch", "list"]
+
+---
+# Source: loki-distributed/charts/loki/templates/backend/clusterrolebinding.yaml
+kind: ClusterRoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: loki-distributed-clusterrolebinding
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+subjects:
+  - kind: ServiceAccount
+    name: loki-distributed
+    namespace: default
+roleRef:
+  kind: ClusterRole
+  name: loki-distributed-clusterrole
+  apiGroup: rbac.authorization.k8s.io
+---
+# Source: loki-distributed/charts/loki/templates/chunks-cache/service-chunks-cache-headless.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-compactor
+  name: loki-distributed-chunks-cache
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: "memcached-chunks-cache"
+  annotations:
+    {}
+  namespace: "default"
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: memcached-client
+      port: 11211
+      targetPort: client
+    - name: http-metrics
+      port: 9150
+      targetPort: http-metrics
+    
+  selector:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: "memcached-chunks-cache"
+
+---
+# Source: loki-distributed/charts/loki/templates/compactor/service-compactor.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki-distributed-compactor
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: compactor
+  annotations:
 spec:
   type: ClusterIP
   ports:
-    - name: http
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: compactor
 
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/distributor/service-distributor.yaml
+# Source: loki-distributed/charts/loki/templates/distributor/service-distributor-headless.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-distributor
+  name: loki-distributed-distributor-headless
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: distributor
+    variant: headless
+    prometheus.io/service-monitor: "false"
+  annotations:
 spec:
   type: ClusterIP
+  clusterIP: None
   ports:
-    - name: http
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: distributor
-
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/ingester/service-ingester-headless.yaml
+# Source: loki-distributed/charts/loki/templates/distributor/service-distributor.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-ingester-headless
+  name: loki-distributed-distributor
   namespace: default
   labels:
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: distributor
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: http-metrics
+      port: 3100
+      targetPort: http-metrics
+      protocol: TCP
+    - name: grpc
+      port: 9095
+      targetPort: grpc
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: distributor
+---
+# Source: loki-distributed/charts/loki/templates/index-gateway/service-index-gateway-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki-distributed-index-gateway-headless
+  namespace: default
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: index-gateway
+    prometheus.io/service-monitor: "false"
+  annotations:
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: http-metrics
+      port: 3100
+      targetPort: http-metrics
+      protocol: TCP
+    - name: grpc
+      port: 9095
+      targetPort: grpc
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: index-gateway
+
+---
+# Source: loki-distributed/charts/loki/templates/index-gateway/service-index-gateway.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki-distributed-index-gateway
+  namespace: default
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: index-gateway
+  annotations:
+spec:
+  type: ClusterIP
+  ports:
+    - name: http-metrics
+      port: 3100
+      targetPort: http-metrics
+      protocol: TCP
+    - name: grpc
+      port: 9095
+      targetPort: grpc
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: index-gateway
+
+---
+# Source: loki-distributed/charts/loki/templates/ingester/service-ingester-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki-distributed-ingester-headless
+  namespace: default
+  labels:
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: ingester
     prometheus.io/service-monitor: "false"
+  annotations:
 spec:
   type: ClusterIP
   clusterIP: None
   ports:
-    - name: http
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: ingester
-
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/ingester/service-ingester.yaml
+# Source: loki-distributed/charts/loki/templates/ingester/service-ingester.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-ingester
+  name: loki-distributed-ingester
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: ingester
+  annotations:
 spec:
   type: ClusterIP
   ports:
-    - name: http
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: ingester
-
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-chunks/service-memcached-chunks.yaml
+# Source: loki-distributed/charts/loki/templates/querier/service-querier.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-memcached-chunks
+  name: loki-distributed-querier
   namespace: default
   labels:
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-chunks
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - name: memcached-client
-      port: 11211
-      targetPort: http
-      protocol: TCP
-    - name: http-metrics
-      port: 9150
-      targetPort: http-metrics
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-chunks
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-frontend/service-memcached-frontend.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: release-name-loki-distributed-memcached-frontend
-  namespace: default
-  labels:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-frontend
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - name: memcached-client
-      port: 11211
-      targetPort: http
-      protocol: TCP
-    - name: http-metrics
-      port: 9150
-      targetPort: http-metrics
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-frontend
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-index-queries/service-memcached-index-queries.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: release-name-loki-distributed-memcached-index-queries
-  namespace: default
-  labels:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-index-queries
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - name: memcached-client
-      port: 11211
-      targetPort: http
-      protocol: TCP
-    - name: http-metrics
-      port: 9150
-      targetPort: http-metrics
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-index-queries
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-index-writes/service-memcached-index-writes.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: release-name-loki-distributed-memcached-index-writes
-  namespace: default
-  labels:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-index-writes
-spec:
-  type: ClusterIP
-  clusterIP: None
-  ports:
-    - name: memcached-client
-      port: 11211
-      targetPort: http
-      protocol: TCP
-    - name: http-metrics
-      port: 9150
-      targetPort: http-metrics
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: memcached-index-writes
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/querier/service-querier-headless.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: release-name-loki-distributed-querier-headless
-  namespace: default
-  labels:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: querier
-    prometheus.io/service-monitor: "false"
+  annotations:
 spec:
   type: ClusterIP
-  clusterIP: None
   ports:
-    - name: http
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: querier
-
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/querier/service-querier.yaml
+# Source: loki-distributed/charts/loki/templates/query-frontend/service-query-frontend-headless.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-querier
+  name: loki-distributed-query-frontend-headless
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: querier
-spec:
-  type: ClusterIP
-  ports:
-    - name: http
-      port: 3100
-      targetPort: http
-      protocol: TCP
-    - name: grpc
-      port: 9095
-      targetPort: grpc
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: querier
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/query-frontend/service-query-frontend-headless.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: release-name-loki-distributed-query-frontend-headless
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: query-frontend
     prometheus.io/service-monitor: "false"
+  annotations:
 spec:
   clusterIP: None
   type: ClusterIP
   publishNotReadyAddresses: true
   ports:
-    - name: http
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
@@ -535,31 +564,30 @@ spec:
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: query-frontend
-
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/query-frontend/service-query-frontend.yaml
+# Source: loki-distributed/charts/loki/templates/query-frontend/service-query-frontend.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-query-frontend
+  name: loki-distributed-query-frontend
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: query-frontend
+  annotations:
 spec:
   type: ClusterIP
   publishNotReadyAddresses: true
   ports:
-    - name: http
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
@@ -570,50 +598,114 @@ spec:
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: query-frontend
-
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/ruler/service-ruler.yaml
+# Source: loki-distributed/charts/loki/templates/query-scheduler/service-query-scheduler.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-ruler
+  name: loki-distributed-query-scheduler
+  namespace: default
   labels:
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: ruler
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: query-scheduler
+  annotations:
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: true
+  ports:
+    - name: http-metrics
+      port: 3100
+      targetPort: http-metrics
+      protocol: TCP
+    - name: grpclb
+      port: 9095
+      targetPort: grpc
+      protocol: TCP
+  selector:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: query-scheduler
+
+---
+# Source: loki-distributed/charts/loki/templates/results-cache/service-results-cache-headless.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki-distributed-results-cache
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: "memcached-results-cache"
+  annotations:
+    {}
+  namespace: "default"
 spec:
   type: ClusterIP
   clusterIP: None
   ports:
-    - name: http
+    - name: memcached-client
+      port: 11211
+      targetPort: client
+    - name: http-metrics
+      port: 9150
+      targetPort: http-metrics
+    
+  selector:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: "memcached-results-cache"
+
+---
+# Source: loki-distributed/charts/loki/templates/ruler/service-ruler.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: loki-distributed-ruler
+  namespace: default
+  labels:
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/component: ruler
+  annotations:
+spec:
+  type: ClusterIP
+  clusterIP: None
+  ports:
+    - name: http-metrics
       port: 3100
-      targetPort: http
+      targetPort: http-metrics
       protocol: TCP
     - name: grpc
       port: 9095
       targetPort: grpc
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/component: ruler
 
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/service-memberlist.yaml
+# Source: loki-distributed/charts/loki/templates/service-memberlist.yaml
 apiVersion: v1
 kind: Service
 metadata:
-  name: release-name-loki-distributed-memberlist
+  name: loki-distributed-memberlist
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
+  annotations:
 spec:
   type: ClusterIP
   clusterIP: None
@@ -623,52 +715,22 @@ spec:
       targetPort: http-memberlist
       protocol: TCP
   selector:
-    app.kubernetes.io/name: loki-distributed
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
     app.kubernetes.io/part-of: memberlist
 
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/table-manager/service-table-manager.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: release-name-loki-distributed-table-manager
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: table-manager
-spec:
-  type: ClusterIP
-  ports:
-    - name: http
-      port: 3100
-      targetPort: http
-      protocol: TCP
-    - name: grpc
-      port: 9095
-      targetPort: grpc
-      protocol: TCP
-  selector:
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/component: table-manager
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/distributor/deployment-distributor.yaml
+# Source: loki-distributed/charts/loki/templates/distributor/deployment-distributor.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: release-name-loki-distributed-distributor
+  name: loki-distributed-distributor
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: distributor
     app.kubernetes.io/part-of: memberlist
 spec:
@@ -680,38 +742,41 @@ spec:
   revisionHistoryLimit: 10
   selector:
     matchLabels:
-      app.kubernetes.io/name: loki-distributed
+      app.kubernetes.io/name: loki
       app.kubernetes.io/instance: release-name
       app.kubernetes.io/component: distributor
   template:
     metadata:
       annotations:
-        checksum/config: 4e966d973aa033a465f8fb2e41840dcec52064c6b632f925bc5fd2c7c3a190ba
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
       labels:
-        app.kubernetes.io/name: loki-distributed
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
         app.kubernetes.io/component: distributor
         app.kubernetes.io/part-of: memberlist
     spec:
-      serviceAccountName: release-name-loki-distributed
+      serviceAccountName: loki-distributed
       
       securityContext:
         fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
         runAsGroup: 10001
         runAsNonRoot: true
         runAsUser: 10001
       terminationGracePeriodSeconds: 30
       containers:
         - name: distributor
-          image: docker.io/grafana/loki:2.9.13
+          image: docker.io/grafana/loki:3.6.7
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
             - -target=distributor
           ports:
-            - name: http
+            - name: http-metrics
               containerPort: 3100
               protocol: TCP
             - name: grpc
@@ -727,63 +792,178 @@ spec:
               - ALL
             readOnlyRootFilesystem: true
           readinessProbe:
+            failureThreshold: 3
             httpGet:
               path: /ready
-              port: http
-            initialDelaySeconds: 30
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
             timeoutSeconds: 1
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 300
           volumeMounts:
             - name: config
               mountPath: /etc/loki/config
             - name: runtime-config
-              mountPath: /var/loki-distributed-runtime
+              mountPath: /etc/loki/runtime-config
           resources:
             {}
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: distributor
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: distributor
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: distributor
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
       volumes:
         - name: config
           configMap:
-            name: release-name-loki-distributed
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: release-name-loki-distributed-runtime
-
+            name: loki-runtime
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/query-frontend/deployment-query-frontend.yaml
+# Source: loki-distributed/charts/loki/templates/querier/deployment-querier.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: release-name-loki-distributed-query-frontend
+  name: loki-distributed-querier
   namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: querier
+    app.kubernetes.io/part-of: memberlist
+spec:
+  replicas: 1
+  strategy:
+    rollingUpdate:
+      maxSurge: 0
+      maxUnavailable: 1
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: querier
+  template:
+    metadata:
+      annotations:
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
+        prometheus.io/port: "3100"
+        prometheus.io/scrape: "true"
+      labels:
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
+        app.kubernetes.io/component: querier
+        app.kubernetes.io/part-of: memberlist
+    spec:
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: querier
+              app.kubernetes.io/instance: 'release-name'
+              app.kubernetes.io/name: 'loki'
+          maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+      serviceAccountName: loki-distributed
+      
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: querier
+          image: docker.io/grafana/loki:3.6.7
+          imagePullPolicy: IfNotPresent
+          args:
+            - -config.file=/etc/loki/config/config.yaml
+            - -target=querier
+            - -s3.access-key-id=$(rootUser)
+            - -s3.secret-access-key=$(rootPassword)
+          ports:
+            - name: http-metrics
+              containerPort: 3100
+              protocol: TCP
+            - name: grpc
+              containerPort: 9095
+              protocol: TCP
+            - name: http-memberlist
+              containerPort: 7946
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: minio
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki/config
+            - name: runtime-config
+              mountPath: /etc/loki/runtime-config
+            - name: data
+              mountPath: /var/loki
+          resources:
+            {}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: querier
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
+      volumes:
+        - name: config
+          configMap:
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
+        - name: runtime-config
+          configMap:
+            name: loki-runtime
+        - name: data
+          emptyDir: {}
+
+---
+# Source: loki-distributed/charts/loki/templates/query-frontend/deployment-query-frontend.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: loki-distributed-query-frontend
+  namespace: default
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
     app.kubernetes.io/component: query-frontend
 spec:
   replicas: 1
@@ -794,38 +974,41 @@ spec:
   revisionHistoryLimit: 10
   selector:
     matchLabels:
-      app.kubernetes.io/name: loki-distributed
+      app.kubernetes.io/name: loki
       app.kubernetes.io/instance: release-name
       app.kubernetes.io/component: query-frontend
   template:
     metadata:
       annotations:
-        checksum/config: 4e966d973aa033a465f8fb2e41840dcec52064c6b632f925bc5fd2c7c3a190ba
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
       labels:
-        app.kubernetes.io/name: loki-distributed
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
         app.kubernetes.io/component: query-frontend
         app.kubernetes.io/part-of: memberlist
     spec:
-      serviceAccountName: release-name-loki-distributed
+      serviceAccountName: loki-distributed
       
       securityContext:
         fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
         runAsGroup: 10001
         runAsNonRoot: true
         runAsUser: 10001
       terminationGracePeriodSeconds: 30
       containers:
         - name: query-frontend
-          image: docker.io/grafana/loki:2.9.13
+          image: docker.io/grafana/loki:3.6.7
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
             - -target=query-frontend
           ports:
-            - name: http
+            - name: http-metrics
               containerPort: 3100
               protocol: TCP
             - name: grpc
@@ -841,64 +1024,53 @@ spec:
               - ALL
             readOnlyRootFilesystem: true
           readinessProbe:
+            failureThreshold: 3
             httpGet:
               path: /ready
-              port: http
-            initialDelaySeconds: 30
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
             timeoutSeconds: 1
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 300
           volumeMounts:
             - name: config
               mountPath: /etc/loki/config
             - name: runtime-config
-              mountPath: /var/loki-distributed-runtime
+              mountPath: /etc/loki/runtime-config
           resources:
             {}
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: query-frontend
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: query-frontend
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: query-frontend
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
       volumes:
         - name: config
           configMap:
-            name: release-name-loki-distributed
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: release-name-loki-distributed-runtime
-
+            name: loki-runtime
 ---
-# Source: loki-distributed/charts/loki-distributed/templates/ruler/deployment-ruler.yaml
+# Source: loki-distributed/charts/loki/templates/query-scheduler/deployment-query-scheduler.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: release-name-loki-distributed-ruler
+  name: loki-distributed-query-scheduler
+  namespace: default
   labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
     app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: ruler
-    app.kubernetes.io/part-of: memberlist
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: query-scheduler
 spec:
   replicas: 1
   strategy:
@@ -908,33 +1080,783 @@ spec:
   revisionHistoryLimit: 10
   selector:
     matchLabels:
-      app.kubernetes.io/name: loki-distributed
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: query-scheduler
+  template:
+    metadata:
+      annotations:
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
+        prometheus.io/port: "3100"
+        prometheus.io/scrape: "true"
+      labels:
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
+        app.kubernetes.io/component: query-scheduler
+        app.kubernetes.io/part-of: memberlist
+    spec:
+      serviceAccountName: loki-distributed
+      
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: query-scheduler
+          image: docker.io/grafana/loki:3.6.7
+          imagePullPolicy: IfNotPresent
+          args:
+            - -config.file=/etc/loki/config/config.yaml
+            - -target=query-scheduler
+          ports:
+            - name: http-metrics
+              containerPort: 3100
+              protocol: TCP
+            - name: grpc
+              containerPort: 9095
+              protocol: TCP
+            - name: http-memberlist
+              containerPort: 7946
+              protocol: TCP
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki/config
+            - name: runtime-config
+              mountPath: /etc/loki/runtime-config
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: query-scheduler
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
+      volumes:
+        - name: config
+          configMap:
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
+        - name: runtime-config
+          configMap:
+            name: loki-runtime
+
+---
+# Source: loki-distributed/charts/loki/templates/chunks-cache/statefulset-chunks-cache.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki-distributed-chunks-cache
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: "memcached-chunks-cache"
+    name: "memcached-chunks-cache"
+  annotations:
+    {}
+  namespace: "default"
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: "memcached-chunks-cache"
+      name: "memcached-chunks-cache"
+  updateStrategy:
+    type: RollingUpdate
+  serviceName: loki-distributed-chunks-cache
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/instance: release-name
+        app.kubernetes.io/component: "memcached-chunks-cache"
+        name: "memcached-chunks-cache"
+      annotations:
+        prometheus.io/port: "9150"
+        prometheus.io/scrape: "true"
+    spec:
+      serviceAccountName: loki-distributed
+      securityContext:
+        fsGroup: 11211
+        runAsGroup: 11211
+        runAsNonRoot: true
+        runAsUser: 11211
+      initContainers:
+        []
+      nodeSelector:
+        {}
+      affinity:
+        {}
+      topologySpreadConstraints:
+        []
+      tolerations:
+        []
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: memcached
+          image: memcached:1.6.39-alpine
+          imagePullPolicy: IfNotPresent
+          resources:
+            limits:
+              memory: 154Mi
+            requests:
+              cpu: 50m
+              memory: 154Mi
+          ports:
+            - containerPort: 11211
+              name: client
+          args:
+            - -m 128
+            - --extended=modern,track_sizes
+            - -I 5m
+            - -c 16384
+            - -v
+            - -u 11211
+          env:
+          envFrom:
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            failureThreshold: 6
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            tcpSocket:
+              port: client
+            timeoutSeconds: 3
+          livenessProbe:
+            failureThreshold: 3
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            tcpSocket:
+              port: client
+            timeoutSeconds: 5
+        - name: exporter
+          image: prom/memcached-exporter:v0.15.4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9150
+              name: http-metrics
+          args:
+            - "--memcached.address=localhost:11211"
+            - "--web.listen-address=0.0.0.0:9150"
+          resources:
+            limits: {}
+            requests: {}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /metrics
+              port: http-metrics
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /metrics
+              port: http-metrics
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+
+---
+# Source: loki-distributed/charts/loki/templates/compactor/statefulset-compactor.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki-distributed-compactor
+  namespace: default
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: compactor
+    app.kubernetes.io/part-of: memberlist
+spec:
+  replicas: 1
+  podManagementPolicy: Parallel
+  updateStrategy:
+    rollingUpdate:
+      partition: 0
+  serviceName: loki-distributed-compactor-headless
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: compactor
+  template:
+    metadata:
+      annotations:
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
+        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: data,temp
+        prometheus.io/port: "3100"
+        prometheus.io/scrape: "true"
+      labels:
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
+        app.kubernetes.io/component: compactor
+        app.kubernetes.io/part-of: memberlist
+    spec:
+      serviceAccountName: loki-distributed
+      
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      terminationGracePeriodSeconds: 30
+      containers:
+        - name: compactor
+          image: docker.io/grafana/loki:3.6.7
+          imagePullPolicy: IfNotPresent
+          args:
+            - -config.file=/etc/loki/config/config.yaml
+            - -target=compactor
+            - -s3.access-key-id=$(rootUser)
+            - -s3.secret-access-key=$(rootPassword)
+          ports:
+            - name: http-metrics
+              containerPort: 3100
+              protocol: TCP
+            - name: grpc
+              containerPort: 9095
+              protocol: TCP
+            - name: http-memberlist
+              containerPort: 7946
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: minio
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          
+          
+          volumeMounts:
+            - name: temp
+              mountPath: /tmp
+            - name: config
+              mountPath: /etc/loki/config
+            - name: runtime-config
+              mountPath: /etc/loki/runtime-config
+            - name: data
+              mountPath: /var/loki
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: compactor
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
+      volumes:
+        - name: temp
+          emptyDir: {}
+        - name: config
+          configMap:
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
+        - name: runtime-config
+          configMap:
+            name: loki-runtime
+        - name: data
+          emptyDir: {}
+
+---
+# Source: loki-distributed/charts/loki/templates/index-gateway/statefulset-index-gateway.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki-distributed-index-gateway
+  namespace: default
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: index-gateway
+spec:
+  replicas: 1
+  updateStrategy:
+    type: RollingUpdate
+  serviceName: loki-distributed-index-gateway-headless
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: index-gateway
+  template:
+    metadata:
+      annotations:
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
+        prometheus.io/port: "3100"
+        prometheus.io/scrape: "true"
+      labels:
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
+        app.kubernetes.io/component: index-gateway
+        app.kubernetes.io/part-of: memberlist
+    spec:
+      serviceAccountName: loki-distributed
+      
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      terminationGracePeriodSeconds: 300
+      containers:
+        - name: index-gateway
+          image: docker.io/grafana/loki:3.6.7
+          imagePullPolicy: IfNotPresent
+          args:
+            - -config.file=/etc/loki/config/config.yaml
+            - -target=index-gateway
+            - -s3.access-key-id=$(rootUser)
+            - -s3.secret-access-key=$(rootPassword)
+          ports:
+            - name: http-metrics
+              containerPort: 3100
+              protocol: TCP
+            - name: grpc
+              containerPort: 9095
+              protocol: TCP
+            - name: http-memberlist
+              containerPort: 7946
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: minio
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki/config
+            - name: runtime-config
+              mountPath: /etc/loki/runtime-config
+            - name: data
+              mountPath: /var/loki
+          resources:
+            {}
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: index-gateway
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
+      volumes:
+        - name: config
+          configMap:
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
+        - name: runtime-config
+          configMap:
+            name: loki-runtime
+        - name: data
+          emptyDir: {}
+
+---
+# Source: loki-distributed/charts/loki/templates/ingester/statefulset-ingester.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki-distributed-ingester
+  namespace: default
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: ingester
+    app.kubernetes.io/part-of: memberlist
+spec:
+  replicas: 3
+  podManagementPolicy: Parallel
+  updateStrategy:
+    type: RollingUpdate
+  serviceName: loki-distributed-ingester-headless
+  revisionHistoryLimit: 10
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: ingester
+  template:
+    metadata:
+      annotations:
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
+        prometheus.io/port: "3100"
+        prometheus.io/scrape: "true"
+      labels:
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
+        app.kubernetes.io/component: ingester
+        app.kubernetes.io/part-of: memberlist
+    spec:
+      topologySpreadConstraints:
+        - labelSelector:
+            matchLabels:
+              app.kubernetes.io/component: ingester
+              app.kubernetes.io/instance: 'release-name'
+              app.kubernetes.io/name: 'loki'
+          maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+      serviceAccountName: loki-distributed
+      
+      securityContext:
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        runAsGroup: 10001
+        runAsNonRoot: true
+        runAsUser: 10001
+      terminationGracePeriodSeconds: 300
+      containers:
+        - name: ingester
+          image: docker.io/grafana/loki:3.6.7
+          imagePullPolicy: IfNotPresent
+          args:
+            - -config.file=/etc/loki/config/config.yaml
+            - -ingester.availability-zone=zone-default
+            - -target=ingester
+            - -s3.access-key-id=$(rootUser)
+            - -s3.secret-access-key=$(rootPassword)
+          ports:
+            - name: http-metrics
+              containerPort: 3100
+              protocol: TCP
+            - name: grpc
+              containerPort: 9095
+              protocol: TCP
+            - name: http-memberlist
+              containerPort: 7946
+              protocol: TCP
+          envFrom:
+            - secretRef:
+                name: minio
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /ready
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
+            timeoutSeconds: 1
+          
+          
+          volumeMounts:
+            - name: config
+              mountPath: /etc/loki/config
+            - name: runtime-config
+              mountPath: /etc/loki/runtime-config
+            - name: data
+              mountPath: /var/loki
+      affinity:
+        podAntiAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: ingester
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
+      volumes:
+        - name: config
+          configMap:
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
+        - name: runtime-config
+          configMap:
+            name: loki-runtime
+  volumeClaimTemplates:
+    - apiVersion: v1
+      kind: PersistentVolumeClaim
+      metadata:
+        name: data
+      spec:
+        accessModes:
+          - ReadWriteOnce
+        storageClassName: kubermatic-fast
+        resources:
+          requests:
+            storage: "10Gi"
+
+---
+# Source: loki-distributed/charts/loki/templates/results-cache/statefulset-results-cache.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki-distributed-results-cache
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: "memcached-results-cache"
+    name: "memcached-results-cache"
+  annotations:
+    {}
+  namespace: "default"
+spec:
+  podManagementPolicy: Parallel
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
+      app.kubernetes.io/instance: release-name
+      app.kubernetes.io/component: "memcached-results-cache"
+      name: "memcached-results-cache"
+  updateStrategy:
+    type: RollingUpdate
+  serviceName: loki-distributed-results-cache
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: loki
+        app.kubernetes.io/instance: release-name
+        app.kubernetes.io/component: "memcached-results-cache"
+        name: "memcached-results-cache"
+      annotations:
+        prometheus.io/port: "9150"
+        prometheus.io/scrape: "true"
+    spec:
+      serviceAccountName: loki-distributed
+      securityContext:
+        fsGroup: 11211
+        runAsGroup: 11211
+        runAsNonRoot: true
+        runAsUser: 11211
+      initContainers:
+        []
+      nodeSelector:
+        {}
+      affinity:
+        {}
+      topologySpreadConstraints:
+        []
+      tolerations:
+        []
+      terminationGracePeriodSeconds: 60
+      containers:
+        - name: memcached
+          image: memcached:1.6.39-alpine
+          imagePullPolicy: IfNotPresent
+          resources:
+            limits:
+              memory: 154Mi
+            requests:
+              cpu: 50m
+              memory: 154Mi
+          ports:
+            - containerPort: 11211
+              name: client
+          args:
+            - -m 128
+            - --extended=modern,track_sizes
+            - -I 5m
+            - -c 16384
+            - -v
+            - -u 11211
+          env:
+          envFrom:
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            failureThreshold: 6
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            tcpSocket:
+              port: client
+            timeoutSeconds: 3
+          livenessProbe:
+            failureThreshold: 3
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            tcpSocket:
+              port: client
+            timeoutSeconds: 5
+        - name: exporter
+          image: prom/memcached-exporter:v0.15.4
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 9150
+              name: http-metrics
+          args:
+            - "--memcached.address=localhost:11211"
+            - "--web.listen-address=0.0.0.0:9150"
+          resources:
+            limits: {}
+            requests: {}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+              - ALL
+            readOnlyRootFilesystem: true
+          readinessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /metrics
+              port: http-metrics
+            initialDelaySeconds: 5
+            periodSeconds: 5
+            timeoutSeconds: 3
+          livenessProbe:
+            failureThreshold: 3
+            httpGet:
+              path: /metrics
+              port: http-metrics
+            initialDelaySeconds: 30
+            periodSeconds: 10
+            timeoutSeconds: 5
+
+---
+# Source: loki-distributed/charts/loki/templates/ruler/statefulset-ruler.yaml
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: loki-distributed-ruler
+  namespace: default
+  labels:
+    helm.sh/chart: loki-7.0.0
+    app.kubernetes.io/name: loki
+    app.kubernetes.io/instance: release-name
+    app.kubernetes.io/version: "3.6.7"
+    app.kubernetes.io/component: ruler
+    app.kubernetes.io/part-of: memberlist
+spec:
+  replicas: 1
+  revisionHistoryLimit: 10
+  serviceName: loki-distributed-ruler
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: loki
       app.kubernetes.io/instance: release-name
       app.kubernetes.io/component: ruler
   template:
     metadata:
       annotations:
-        checksum/config: 4e966d973aa033a465f8fb2e41840dcec52064c6b632f925bc5fd2c7c3a190ba
+        checksum/config: 8cd8e8ee7ca0ac42a69c4b62f814aa6bddd01eada3826b7f62e6c0bfc21b9fb7
         cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: data,tmp
         prometheus.io/port: "3100"
         prometheus.io/scrape: "true"
+        kubectl.kubernetes.io/default-container: "ruler"
       labels:
-        app.kubernetes.io/name: loki-distributed
+        helm.sh/chart: loki-7.0.0
+        app.kubernetes.io/name: loki
         app.kubernetes.io/instance: release-name
+        app.kubernetes.io/version: "3.6.7"
         app.kubernetes.io/component: ruler
         app.kubernetes.io/part-of: memberlist
     spec:
-      serviceAccountName: release-name-loki-distributed
+      serviceAccountName: loki-distributed
       
       securityContext:
         fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
         runAsGroup: 10001
         runAsNonRoot: true
         runAsUser: 10001
       terminationGracePeriodSeconds: 300
       containers:
         - name: ruler
-          image: docker.io/grafana/loki:2.9.13
+          image: docker.io/grafana/loki:3.6.7
           imagePullPolicy: IfNotPresent
           args:
             - -config.file=/etc/loki/config/config.yaml
@@ -945,7 +1867,7 @@ spec:
             - -s3.secret-access-key=$(rootPassword)
             - -ruler.alertmanager-discovery
           ports:
-            - name: http
+            - name: http-metrics
               containerPort: 3100
               protocol: TCP
             - name: grpc
@@ -964,21 +1886,19 @@ spec:
               - ALL
             readOnlyRootFilesystem: true
           readinessProbe:
+            failureThreshold: 3
             httpGet:
               path: /ready
-              port: http
-            initialDelaySeconds: 30
+              port: http-metrics
+            initialDelaySeconds: 15
+            periodSeconds: 10
+            successThreshold: 1
             timeoutSeconds: 1
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 300
           volumeMounts:
             - name: config
               mountPath: /etc/loki/config
             - name: runtime-config
-              mountPath: /var/loki-distributed-runtime
+              mountPath: /etc/loki/runtime-config
             - name: data
               mountPath: /var/loki
             - name: tmp
@@ -988,997 +1908,23 @@ spec:
       affinity:
         podAntiAffinity:
           requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: ruler
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: ruler
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
+          - labelSelector:
+              matchLabels:
+                app.kubernetes.io/component: ruler
+                app.kubernetes.io/instance: 'release-name'
+                app.kubernetes.io/name: 'loki'
+            topologyKey: kubernetes.io/hostname
       volumes:
         - name: config
           configMap:
-            name: release-name-loki-distributed
+            name: loki
+            items:
+              - key: "config.yaml"
+                path: "config.yaml"
         - name: runtime-config
           configMap:
-            name: release-name-loki-distributed-runtime
+            name: loki-runtime
         - name: tmp
           emptyDir: {}
         - name: data
           emptyDir: {}
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/table-manager/deployment-table-manager.yaml
-apiVersion: apps/v1
-kind: Deployment
-metadata:
-  name: release-name-loki-distributed-table-manager
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: table-manager
-spec:
-  replicas: 1
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: table-manager
-  template:
-    metadata:
-      annotations:
-        checksum/config: 4e966d973aa033a465f8fb2e41840dcec52064c6b632f925bc5fd2c7c3a190ba
-        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: data
-        prometheus.io/port: "3100"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: table-manager
-    spec:
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 10001
-        runAsGroup: 10001
-        runAsNonRoot: true
-        runAsUser: 10001
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: table-manager
-          image: docker.io/grafana/loki:2.9.13
-          imagePullPolicy: IfNotPresent
-          args:
-            - -config.file=/etc/loki/config/config.yaml
-            - -target=table-manager
-            - -s3.access-key-id=$(rootUser)
-            - -s3.secret-access-key=$(rootPassword)
-          ports:
-            - name: http
-              containerPort: 3100
-              protocol: TCP
-            - name: grpc
-              containerPort: 9095
-              protocol: TCP
-          envFrom:
-            - secretRef:
-                name: minio
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 30
-            timeoutSeconds: 1
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 300
-          volumeMounts:
-            - name: config
-              mountPath: /etc/loki/config
-            - name: runtime-config
-              mountPath: /var/loki-distributed-runtime
-            - name: data
-              mountPath: /var/loki
-          resources:
-            {}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: table-manager
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: table-manager
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-      volumes:
-        - name: config
-          configMap:
-            name: release-name-loki-distributed
-        - name: runtime-config
-          configMap:
-            name: release-name-loki-distributed-runtime
-        - name: data
-          emptyDir: {}
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/compactor/statefulset-compactor.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: release-name-loki-distributed-compactor
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: compactor
-    app.kubernetes.io/part-of: memberlist
-spec:
-  replicas: 1
-  podManagementPolicy: Parallel
-  updateStrategy:
-    rollingUpdate:
-      partition: 0
-  serviceName: release-name-loki-distributed-compactor-headless
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: compactor
-  template:
-    metadata:
-      annotations:
-        checksum/config: 4e966d973aa033a465f8fb2e41840dcec52064c6b632f925bc5fd2c7c3a190ba
-        cluster-autoscaler.kubernetes.io/safe-to-evict-local-volumes: data,temp
-        prometheus.io/port: "3100"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: compactor
-        app.kubernetes.io/part-of: memberlist
-    spec:
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 10001
-        runAsGroup: 10001
-        runAsNonRoot: true
-        runAsUser: 10001
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: compactor
-          image: docker.io/grafana/loki:2.9.13
-          imagePullPolicy: IfNotPresent
-          args:
-            - -config.file=/etc/loki/config/config.yaml
-            - -target=compactor
-            - -s3.access-key-id=$(rootUser)
-            - -s3.secret-access-key=$(rootPassword)
-          ports:
-            - name: http
-              containerPort: 3100
-              protocol: TCP
-            - name: grpc
-              containerPort: 9095
-              protocol: TCP
-            - name: http-memberlist
-              containerPort: 7946
-              protocol: TCP
-          envFrom:
-            - secretRef:
-                name: minio
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 30
-            timeoutSeconds: 1
-          
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 300
-          volumeMounts:
-            - name: temp
-              mountPath: /tmp
-            - name: config
-              mountPath: /etc/loki/config
-            - name: runtime-config
-              mountPath: /var/loki-distributed-runtime
-            - name: data
-              mountPath: /var/loki
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: compactor
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: compactor
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-      volumes:
-        - name: temp
-          emptyDir: {}
-        - name: config
-          configMap:
-            name: release-name-loki-distributed
-        - name: runtime-config
-          configMap:
-            name: release-name-loki-distributed-runtime
-        - name: data
-          emptyDir: {}
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/ingester/statefulset-ingester.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: release-name-loki-distributed-ingester
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: ingester
-    app.kubernetes.io/part-of: memberlist
-spec:
-  replicas: 3
-  podManagementPolicy: Parallel
-  updateStrategy:
-    rollingUpdate:
-      partition: 0
-  serviceName: release-name-loki-distributed-ingester-headless
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: ingester
-  template:
-    metadata:
-      annotations:
-        checksum/config: 4e966d973aa033a465f8fb2e41840dcec52064c6b632f925bc5fd2c7c3a190ba
-        prometheus.io/port: "3100"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: ingester
-        app.kubernetes.io/part-of: memberlist
-    spec:
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: loki-distributed
-              app.kubernetes.io/instance: release-name
-              app.kubernetes.io/component: ingester
-        
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 10001
-        runAsGroup: 10001
-        runAsNonRoot: true
-        runAsUser: 10001
-      terminationGracePeriodSeconds: 300
-      containers:
-        - name: ingester
-          image: docker.io/grafana/loki:2.9.13
-          imagePullPolicy: IfNotPresent
-          args:
-            - -config.file=/etc/loki/config/config.yaml
-            - -target=ingester
-            - -s3.access-key-id=$(rootUser)
-            - -s3.secret-access-key=$(rootPassword)
-          ports:
-            - name: http
-              containerPort: 3100
-              protocol: TCP
-            - name: grpc
-              containerPort: 9095
-              protocol: TCP
-            - name: http-memberlist
-              containerPort: 7946
-              protocol: TCP
-          envFrom:
-            - secretRef:
-                name: minio
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 30
-            timeoutSeconds: 1
-          
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 300
-          volumeMounts:
-            - name: config
-              mountPath: /etc/loki/config
-            - name: runtime-config
-              mountPath: /var/loki-distributed-runtime
-            - name: data
-              mountPath: /var/loki
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: ingester
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: ingester
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-      volumes:
-        - name: config
-          configMap:
-            name: release-name-loki-distributed
-        - name: runtime-config
-          configMap:
-            name: release-name-loki-distributed-runtime
-  volumeClaimTemplates:
-    - metadata:
-        name: data
-      spec:
-        accessModes:
-          - ReadWriteOnce
-        storageClassName: kubermatic-fast
-        resources:
-          requests:
-            storage: "10Gi"
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-chunks/statefulset-memcached-chunks.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: release-name-loki-distributed-memcached-chunks
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: memcached-chunks
-spec:
-  replicas: 1
-  updateStrategy:
-    rollingUpdate:
-      partition: 0
-  serviceName: release-name-loki-distributed-memcached-chunks
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: memcached-chunks
-  template:
-    metadata:
-      annotations:
-        prometheus.io/port: "9150"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: memcached-chunks
-    spec:
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 11211
-        runAsGroup: 11211
-        runAsNonRoot: true
-        runAsUser: 11211
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: memcached
-          image: docker.io/memcached:1.6.21-alpine
-          imagePullPolicy: IfNotPresent
-          args:
-            - -I 32m
-          ports:
-            - name: http
-              containerPort: 11211
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          readinessProbe:
-            initialDelaySeconds: 5
-            tcpSocket:
-              port: http
-            timeoutSeconds: 1
-          livenessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: http
-          resources:
-            {}
-        - name: exporter
-          args:
-            - --memcached.address=localhost:11211
-            - --web.listen-address=0.0.0.0:9150
-          image: docker.io/prom/memcached-exporter:v0.13.0
-          imagePullPolicy: IfNotPresent
-          ports:
-            - name: http-metrics
-              containerPort: 9150
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          resources:
-            {}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: memcached-chunks
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: memcached-chunks
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-frontend/statefulset-memcached-frontend.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: release-name-loki-distributed-memcached-frontend
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: memcached-frontend
-spec:
-  replicas: 1
-  updateStrategy:
-    rollingUpdate:
-      partition: 0
-  serviceName: release-name-loki-distributed-memcached-frontend
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: memcached-frontend
-  template:
-    metadata:
-      annotations:
-        prometheus.io/port: "9150"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: memcached-frontend
-    spec:
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 11211
-        runAsGroup: 11211
-        runAsNonRoot: true
-        runAsUser: 11211
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: memcached
-          image: docker.io/memcached:1.6.21-alpine
-          imagePullPolicy: IfNotPresent
-          args:
-            - -I 32m
-          ports:
-            - name: http
-              containerPort: 11211
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          readinessProbe:
-            initialDelaySeconds: 5
-            tcpSocket:
-              port: http
-            timeoutSeconds: 1
-          livenessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: http
-          resources:
-            {}
-        - name: exporter
-          args:
-            - --memcached.address=localhost:11211
-            - --web.listen-address=0.0.0.0:9150
-          image: docker.io/prom/memcached-exporter:v0.13.0
-          imagePullPolicy: IfNotPresent
-          ports:
-            - name: http-metrics
-              containerPort: 9150
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          resources:
-            {}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: memcached-frontend
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: memcached-frontend
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-index-queries/statefulset-memcached-index-queries.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: release-name-loki-distributed-memcached-index-queries
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: memcached-index-queries
-spec:
-  replicas: 1
-  updateStrategy:
-    rollingUpdate:
-      partition: 0
-  serviceName: release-name-loki-distributed-memcached-index-queries
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: memcached-index-queries
-  template:
-    metadata:
-      annotations:
-        prometheus.io/port: "9150"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: memcached-index-queries
-    spec:
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 11211
-        runAsGroup: 11211
-        runAsNonRoot: true
-        runAsUser: 11211
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: memcached
-          image: docker.io/memcached:1.6.21-alpine
-          imagePullPolicy: IfNotPresent
-          args:
-            - -I 32m
-          ports:
-            - name: http
-              containerPort: 11211
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          readinessProbe:
-            initialDelaySeconds: 5
-            tcpSocket:
-              port: http
-            timeoutSeconds: 1
-          livenessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: http
-          resources:
-            {}
-        - name: exporter
-          args:
-            - --memcached.address=localhost:11211
-            - --web.listen-address=0.0.0.0:9150
-          image: docker.io/prom/memcached-exporter:v0.13.0
-          imagePullPolicy: IfNotPresent
-          ports:
-            - name: http-metrics
-              containerPort: 9150
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          resources:
-            {}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: memcached-index-queries
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: memcached-index-queries
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/memcached-index-writes/statefulset-memcached-index-writes.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: release-name-loki-distributed-memcached-index-writes
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: memcached-index-writes
-spec:
-  replicas: 1
-  updateStrategy:
-    rollingUpdate:
-      partition: 0
-  serviceName: release-name-loki-distributed-memcached-index-writes
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: memcached-index-writes
-  template:
-    metadata:
-      annotations:
-        prometheus.io/port: "9150"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: memcached-index-writes
-    spec:
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 11211
-        runAsGroup: 11211
-        runAsNonRoot: true
-        runAsUser: 11211
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: memcached
-          image: docker.io/memcached:1.6.21-alpine
-          imagePullPolicy: IfNotPresent
-          args:
-            - -I 32m
-          ports:
-            - name: http
-              containerPort: 11211
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          readinessProbe:
-            initialDelaySeconds: 5
-            tcpSocket:
-              port: http
-            timeoutSeconds: 1
-          livenessProbe:
-            initialDelaySeconds: 10
-            tcpSocket:
-              port: http
-          resources:
-            {}
-        - name: exporter
-          args:
-            - --memcached.address=localhost:11211
-            - --web.listen-address=0.0.0.0:9150
-          image: docker.io/prom/memcached-exporter:v0.13.0
-          imagePullPolicy: IfNotPresent
-          ports:
-            - name: http-metrics
-              containerPort: 9150
-              protocol: TCP
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          resources:
-            {}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: memcached-index-writes
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: memcached-index-writes
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-
----
-# Source: loki-distributed/charts/loki-distributed/templates/querier/statefulset-querier.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: release-name-loki-distributed-querier
-  namespace: default
-  labels:
-    helm.sh/chart: loki-distributed-0.80.6
-    app.kubernetes.io/name: loki-distributed
-    app.kubernetes.io/instance: release-name
-    app.kubernetes.io/version: "2.9.13"
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/component: querier
-    app.kubernetes.io/part-of: memberlist
-spec:
-  replicas: 1
-  podManagementPolicy: Parallel
-  updateStrategy:
-    rollingUpdate:
-      partition: 0
-  serviceName: release-name-loki-distributed-querier-headless
-  revisionHistoryLimit: 10
-  selector:
-    matchLabels:
-      app.kubernetes.io/name: loki-distributed
-      app.kubernetes.io/instance: release-name
-      app.kubernetes.io/component: querier
-  template:
-    metadata:
-      annotations:
-        checksum/config: 4e966d973aa033a465f8fb2e41840dcec52064c6b632f925bc5fd2c7c3a190ba
-        prometheus.io/port: "3100"
-        prometheus.io/scrape: "true"
-      labels:
-        app.kubernetes.io/name: loki-distributed
-        app.kubernetes.io/instance: release-name
-        app.kubernetes.io/component: querier
-        app.kubernetes.io/part-of: memberlist
-    spec:
-      topologySpreadConstraints:
-        - maxSkew: 1
-          topologyKey: kubernetes.io/hostname
-          whenUnsatisfiable: ScheduleAnyway
-          labelSelector:
-            matchLabels:
-              app.kubernetes.io/name: loki-distributed
-              app.kubernetes.io/instance: release-name
-              app.kubernetes.io/component: querier
-        
-      serviceAccountName: release-name-loki-distributed
-      
-      securityContext:
-        fsGroup: 10001
-        runAsGroup: 10001
-        runAsNonRoot: true
-        runAsUser: 10001
-      terminationGracePeriodSeconds: 30
-      containers:
-        - name: querier
-          image: docker.io/grafana/loki:2.9.13
-          imagePullPolicy: IfNotPresent
-          args:
-            - -config.file=/etc/loki/config/config.yaml
-            - -target=querier
-            - -s3.access-key-id=$(rootUser)
-            - -s3.secret-access-key=$(rootPassword)
-          ports:
-            - name: http
-              containerPort: 3100
-              protocol: TCP
-            - name: grpc
-              containerPort: 9095
-              protocol: TCP
-            - name: http-memberlist
-              containerPort: 7946
-              protocol: TCP
-          envFrom:
-            - secretRef:
-                name: minio
-          securityContext:
-            allowPrivilegeEscalation: false
-            capabilities:
-              drop:
-              - ALL
-            readOnlyRootFilesystem: true
-          readinessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 30
-            timeoutSeconds: 1
-          livenessProbe:
-            httpGet:
-              path: /ready
-              port: http
-            initialDelaySeconds: 300
-          volumeMounts:
-            - name: config
-              mountPath: /etc/loki/config
-            - name: runtime-config
-              mountPath: /var/loki-distributed-runtime
-            - name: data
-              mountPath: /var/loki
-          resources:
-            {}
-      affinity:
-        podAntiAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            - labelSelector:
-                matchLabels:
-                  app.kubernetes.io/name: loki-distributed
-                  app.kubernetes.io/instance: release-name
-                  app.kubernetes.io/component: querier
-              topologyKey: kubernetes.io/hostname
-          preferredDuringSchedulingIgnoredDuringExecution:
-            - weight: 100
-              podAffinityTerm:
-                labelSelector:
-                  matchLabels:
-                    app.kubernetes.io/name: loki-distributed
-                    app.kubernetes.io/instance: release-name
-                    app.kubernetes.io/component: querier
-                topologyKey: failure-domain.beta.kubernetes.io/zone
-        
-      volumes:
-        - name: config
-          configMap:
-            name: release-name-loki-distributed
-        - name: runtime-config
-          configMap:
-            name: release-name-loki-distributed-runtime
-  volumeClaimTemplates:
-    - metadata:
-        name: data
-      spec:
-        accessModes:
-          - ReadWriteOnce
-        storageClassName: kubermatic-fast
-        resources:
-          requests:
-            storage: "10Gi"

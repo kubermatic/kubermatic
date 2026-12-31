@@ -371,6 +371,15 @@ func deployLoki(ctx context.Context, logger *logrus.Entry, kubeClient ctrlruntim
 		return fmt.Errorf("failed to create namespace: %w", err)
 	}
 
+	// The loki-distributed chart used up to KKP 2.31 was replaced by the loki chart, whose workloads
+	// cannot be patched over the old ones (immutable selectors). Replace them, keeping all data.
+	// This has to happen before the release is inspected: a release left in a failed state is purged
+	// by CheckHelmRelease, which would remove the workloads without backup or flushing the ingesters.
+	backupFile := fmt.Sprintf("backup_%s_%s.yaml", LokiReleaseName, time.Now().Format("2006-01-02T150405"))
+	if _, err := migrateLegacyLokiWorkloads(ctx, sublogger, kubeClient, newIngesterFlusher(opt.RestConfig), backupFile); err != nil {
+		return fmt.Errorf("failed to migrate the existing Loki workloads: %w", err)
+	}
+
 	release, err := util.CheckHelmRelease(ctx, sublogger, helmClient, LokiNamespace, LokiReleaseName)
 	if err != nil {
 		return fmt.Errorf("failed to check to Helm release: %w", err)

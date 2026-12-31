@@ -104,3 +104,83 @@ func assertIAPGatewayValues(t *testing.T, doc *yamled.Document, wantName, wantNa
 		t.Fatalf("expected usercluster MLA IAP Gateway namespace %s, got %s", wantNamespace, gatewayNamespace)
 	}
 }
+
+func TestValidateHelmValuesLoki(t *testing.T) {
+	testcases := []struct {
+		name        string
+		values      string
+		wantFailure string // substring of the expected failure; empty means valid
+	}{
+		{
+			name:   "no Loki customization",
+			values: `cortex: {}`,
+		},
+		{
+			name: "valid customization of the new loki key",
+			values: `
+loki:
+  ingester:
+    replicas: 5
+    persistence:
+      claims:
+        - name: data
+          size: 20Gi
+          storageClass: fast
+`,
+		},
+		{
+			name: "legacy loki-distributed key is rejected",
+			values: `
+loki-distributed:
+  ingester:
+    replicas: 1
+`,
+			wantFailure: `"loki-distributed" values key was renamed to "loki"`,
+		},
+		{
+			name: "ingester persistence.size must use claims",
+			values: `
+loki:
+  ingester:
+    persistence:
+      size: 20Gi
+`,
+			wantFailure: "loki.ingester.persistence.claims",
+		},
+		{
+			name: "compactor persistence.storageClass must use claims",
+			values: `
+loki:
+  compactor:
+    persistence:
+      storageClass: fast
+`,
+			wantFailure: "loki.compactor.persistence.claims",
+		},
+	}
+
+	for _, tc := range testcases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := yamled.Load(strings.NewReader(tc.values))
+			if err != nil {
+				t.Fatalf("failed to load Helm values: %v", err)
+			}
+
+			failures := validateHelmValues(doc, stack.DeployOptions{})
+
+			if tc.wantFailure == "" {
+				if len(failures) > 0 {
+					t.Fatalf("expected no failures, got %v", failures)
+				}
+				return
+			}
+
+			for _, f := range failures {
+				if strings.Contains(f.Error(), tc.wantFailure) {
+					return
+				}
+			}
+			t.Fatalf("expected a failure containing %q, got %v", tc.wantFailure, failures)
+		})
+	}
+}
