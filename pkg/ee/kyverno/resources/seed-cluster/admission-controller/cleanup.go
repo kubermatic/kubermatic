@@ -75,6 +75,12 @@ func ResourcesForDeletion(cluster *kubermaticv1.Cluster) []ctrlruntimeclient.Obj
 				Namespace: cluster.Status.NamespaceName,
 			},
 		},
+		&corev1.Secret{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      commonseedresources.KyvernoAdmissionControllerKubeconfigSecretName,
+				Namespace: cluster.Status.NamespaceName,
+			},
+		},
 	}
 }
 

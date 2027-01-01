@@ -19,6 +19,7 @@ package kubernetes
 import (
 	"context"
 	"net"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -28,7 +29,9 @@ import (
 	"k8c.io/kubermatic/v2/pkg/resources/apiserver"
 	"k8c.io/kubermatic/v2/pkg/resources/certificates"
 	"k8c.io/kubermatic/v2/pkg/resources/cloudcontroller"
+	"k8c.io/kubermatic/v2/pkg/resources/usercluster"
 	"k8c.io/kubermatic/v2/pkg/test/fake"
+	"k8c.io/kubermatic/v2/pkg/util/edition"
 	"k8c.io/kubermatic/v2/pkg/version/kubermatic"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -36,6 +39,7 @@ import (
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/utils/ptr"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -1199,6 +1203,46 @@ func TestURLsToOIDCIssuerDestinations(t *testing.T) {
 
 			require.NoError(t, err)
 			require.Equal(t, tt.expectedDestinations, destinations)
+		})
+	}
+}
+
+// The flags for an existing CBSL are covered by the fixtures in pkg/resources/test.
+func TestClusterBackupFlagsWithMissingLocation(t *testing.T) {
+	cluster := &kubermaticv1.Cluster{}
+	cluster.Spec.Cloud = kubermaticv1.CloudSpec{DatacenterName: "dc", ProviderName: "aws", AWS: &kubermaticv1.AWSCloudSpec{}}
+	cluster.Spec.ExposeStrategy = kubermaticv1.ExposeStrategyTunneling
+	cluster.Spec.ClusterNetwork = kubermaticv1.ClusterNetworkingConfig{
+		KonnectivityEnabled: ptr.To(true),
+		Services:            kubermaticv1.NetworkRanges{CIDRBlocks: []string{"10.240.16.0/20"}},
+	}
+	cluster.Spec.BackupConfig = &kubermaticv1.BackupConfig{BackupStorageLocation: &corev1.LocalObjectReference{Name: "loc"}}
+
+	seed := &kubermaticv1.Seed{Spec: kubermaticv1.SeedSpec{Datacenters: map[string]kubermaticv1.Datacenter{"dc": {}}}}
+
+	for _, e := range []edition.Type{edition.CE, edition.EE} {
+		t.Run(e.ShortString(), func(t *testing.T) {
+			r := &Reconciler{
+				Client:          fake.NewClientBuilder().Build(),
+				kubermaticImage: "quay.io/kubermatic/kubermatic",
+				versions:        kubermatic.Versions{KubermaticEdition: e},
+			}
+			data, err := r.getClusterTemplateData(t.Context(), cluster, seed, &kubermaticv1.KubermaticConfiguration{})
+			require.NoError(t, err)
+
+			_, reconciler := usercluster.DeploymentReconciler(data)()
+			deployment, err := reconciler(&appsv1.Deployment{})
+			require.NoError(t, err)
+
+			// the http-prober wraps all args in a JSON string
+			args := strings.Join(deployment.Spec.Template.Spec.Containers[0].Args, " ")
+			require.NotContains(t, args, "-cluster-backup-credential-secret")
+			if e.IsEE() {
+				require.Contains(t, args, "-cluster-backup-storage-location=loc")
+			} else {
+				// the CE manager does not know this flag and would exit
+				require.NotContains(t, args, "-cluster-backup-storage-location")
+			}
 		})
 	}
 }

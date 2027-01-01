@@ -40,7 +40,9 @@ import (
 
 // TemplateData is the root context injected into each application values.
 type TemplateData struct {
-	Cluster ClusterData
+	// DatacenterName is the name of the datacenter the user cluster is created in.
+	DatacenterName string
+	Cluster        ClusterData
 }
 
 // ClusterData contains data related to the user cluster
@@ -123,6 +125,7 @@ func GetTemplateData(ctx context.Context, seedClient ctrlruntimeclient.Client, c
 			return nil, nil, fmt.Errorf("failed to parse autoscaler version for cluster %q", clusterName)
 		}
 		return &TemplateData{
+			DatacenterName: cluster.Spec.Cloud.DatacenterName,
 			Cluster: ClusterData{
 				Name:              cluster.Name,
 				HumanReadableName: cluster.Spec.HumanReadableName,

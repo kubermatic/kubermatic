@@ -39,7 +39,7 @@ spec:
         - '{"command":"/usr/local/bin/osm-controller","args":["-kubeconfig","/etc/kubernetes/kubeconfig/kubeconfig","-health-probe-address","0.0.0.0:8085","-metrics-address","0.0.0.0:8080","-namespace","kube-system","-cluster-dns","169.254.20.10","-external-cloud-provider"]}'
         command:
         - /http-prober-bin/http-prober
-        image: quay.io/kubermatic/operating-system-manager:d95684bfff179e99d23cfbb3be15dd9ab43dee5b
+        image: quay.io/kubermatic/operating-system-manager:370e95f14a94a304d5cc300a03f82ff59102186d
         livenessProbe:
           failureThreshold: 3
           httpGet:

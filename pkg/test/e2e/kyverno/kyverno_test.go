@@ -33,6 +33,7 @@ import (
 	"go.uber.org/zap"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
+	commonseedresources "k8c.io/kubermatic/v2/pkg/ee/kyverno/resources/seed-cluster/common"
 	userclusterresources "k8c.io/kubermatic/v2/pkg/ee/kyverno/resources/user-cluster"
 	policybindingcontroller "k8c.io/kubermatic/v2/pkg/ee/policy-binding-controller"
 	"k8c.io/kubermatic/v2/pkg/log"
@@ -42,9 +43,11 @@ import (
 	"k8c.io/kubermatic/v2/pkg/validation"
 
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/util/rand"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -58,6 +61,10 @@ const (
 	requiredLabelValue = "enabled"
 	policyDenyMessage  = "the required kyverno-e2e label is missing or invalid"
 	testClusterLabel   = "e2e.kubermatic.k8c.io/kyverno"
+	generateLabelValue = "generate"
+	cleanupLabelValue  = "cleanup"
+
+	generatedConfigMapName = "kyverno-e2e-generated"
 )
 
 var (
@@ -72,21 +79,22 @@ func init() {
 }
 
 type templateOptions struct {
-	namespaced, enforced, defaultPolicy bool
-	target                              string
+	namespaced, enforced, defaultPolicy, generate bool
+	target                                        string
 }
 
 func TestPolicyTemplateFixtures(t *testing.T) {
 	for _, tc := range []struct {
-		name                 string
-		namespaced, enforced bool
+		name    string
+		options templateOptions
 	}{
 		{name: "cluster-wide"},
-		{name: "cluster-wide-enforced", enforced: true},
-		{name: "namespaced", namespaced: true},
+		{name: "cluster-wide-enforced", options: templateOptions{enforced: true}},
+		{name: "namespaced", options: templateOptions{namespaced: true}},
+		{name: "generate", options: templateOptions{generate: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			template, err := newPolicyTemplate("kyverno-e2e-fixture", "kyverno-e2e-fixture", tc.namespaced, tc.enforced)
+			template, err := newPolicyTemplate("kyverno-e2e-fixture", "kyverno-e2e-fixture", tc.options)
 			require.NoError(t, err)
 			require.Empty(t, validation.ValidatePolicyTemplate(template))
 		})
@@ -134,7 +142,7 @@ func TestKyvernoIntegration(t *testing.T) {
 
 	createTemplate := func(t *testing.T, name, namespace string, options templateOptions) *kubermaticv1.PolicyTemplate {
 		t.Helper()
-		template, err := newPolicyTemplate(name+"-"+suffix, namespace, options.namespaced, options.enforced)
+		template, err := newPolicyTemplate(name+"-"+suffix, namespace, options)
 		require.NoError(t, err)
 		template.Spec.Default = options.defaultPolicy
 		target := options.target
@@ -295,6 +303,56 @@ func TestKyvernoIntegration(t *testing.T) {
 		return
 	}
 
+	// Generate rules need the controller identities KKP binds in the user cluster.
+	// Neither this nor the cleanup subtest blocks later subtests.
+	t.Run("generate-policy", func(t *testing.T) {
+		generateNamespace := "kyverno-e2e-generate-" + suffix
+		generateTemplate := createTemplate(t, "kyverno-e2e-generate", "", templateOptions{generate: true})
+		generateBinding := newPolicyBinding(cluster.Status.NamespaceName, generateTemplate.Name, "", false)
+		require.NoError(t, seedClient.Create(ctx, generateBinding))
+		require.NoError(t, waitForActivePolicyBinding(ctx, seedClient, logger, ctrlruntimeclient.ObjectKeyFromObject(generateBinding), false))
+		require.NoError(t, waitForClusterPolicyReady(ctx, userClient, logger, generateTemplate.Name))
+		require.NoError(t, userClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   generateNamespace,
+			Labels: map[string]string{requiredLabelKey: generateLabelValue},
+		}}))
+		require.NoError(t, wait.PollLog(ctx, logger, waitInterval, waitTimeout, func(ctx context.Context) (error, error) {
+			key := ctrlruntimeclient.ObjectKey{Namespace: generateNamespace, Name: generatedConfigMapName}
+			if err := userClient.Get(ctx, key, &corev1.ConfigMap{}); err != nil {
+				return fmt.Errorf("generated ConfigMap %s: %w", key, err), nil
+			}
+			return nil, nil
+		}))
+	})
+
+	// Cleanup policies are validated by the cleanup controller webhook.
+	t.Run("cleanup-policy", func(t *testing.T) {
+		cleanupNamespace := "kyverno-e2e-cleanup-" + suffix
+		require.NoError(t, userClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cleanupNamespace}}))
+		cleanupPolicy := &unstructured.Unstructured{Object: map[string]any{
+			"apiVersion": "kyverno.io/v2",
+			"kind":       "ClusterCleanupPolicy",
+			"metadata":   map[string]any{"name": "kyverno-e2e-cleanup-" + suffix},
+			"spec": map[string]any{
+				"schedule": "*/1 * * * *",
+				"match": map[string]any{"any": []any{map[string]any{"resources": map[string]any{
+					"kinds":      []any{"ConfigMap"},
+					"namespaces": []any{cleanupNamespace},
+					"selector":   map[string]any{"matchLabels": map[string]any{requiredLabelKey: cleanupLabelValue}},
+				}}}},
+			},
+		}}
+		require.NoError(t, userClient.Create(ctx, cleanupPolicy), "create ClusterCleanupPolicy")
+		configMap := &corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{
+			Name:      "kyverno-e2e-cleanup",
+			Namespace: cleanupNamespace,
+			Labels:    map[string]string{requiredLabelKey: cleanupLabelValue},
+		}}
+		require.NoError(t, userClient.Create(ctx, configMap))
+		require.NoError(t, waitForObjectDeleted(ctx, userClient, logger, configMap), "ClusterCleanupPolicy must delete the ConfigMap")
+		require.NoError(t, userClient.Delete(ctx, cleanupPolicy))
+	})
+
 	if !t.Run("disable-with-active-bindings", func(t *testing.T) {
 		clusterTemplate = createTemplate(t, "kyverno-e2e-manual", clusterNamespace, templateOptions{})
 		clusterBinding = newPolicyBinding(cluster.Status.NamespaceName, clusterTemplate.Name, "", false)
@@ -312,6 +370,7 @@ func TestKyvernoIntegration(t *testing.T) {
 			require.NoError(t, waitForObjectDeleted(ctx, userClient, logger, webhook))
 		}
 		require.NoError(t, waitForKyvernoCRDsRemoved(ctx, userClient, logger))
+		require.NoError(t, waitForObjectDeleted(ctx, userClient, logger, &rbacv1.ClusterRoleBinding{ObjectMeta: metav1.ObjectMeta{Name: commonseedresources.KyvernoControllersClusterRoleBindingName}}))
 		require.NoError(t, waitForObjectDeleted(ctx, userClient, logger, &kyvernov1.ClusterPolicy{ObjectMeta: metav1.ObjectMeta{Name: clusterTemplate.Name}}))
 		require.NoError(t, waitForObjectDeleted(ctx, userClient, logger, &kyvernov1.Policy{ObjectMeta: metav1.ObjectMeta{Name: namespacedTemplate.Name, Namespace: policyNamespace}}))
 		require.NoError(t, waitForObjectDeleted(ctx, userClient, logger, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: cluster.Status.NamespaceName}}))

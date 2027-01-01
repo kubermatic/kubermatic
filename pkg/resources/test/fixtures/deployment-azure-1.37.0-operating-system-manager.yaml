@@ -61,7 +61,7 @@ spec:
             secretKeyRef:
               key: subscriptionID
               name: cloud-credentials
-        image: quay.io/kubermatic/operating-system-manager:d95684bfff179e99d23cfbb3be15dd9ab43dee5b
+        image: quay.io/kubermatic/operating-system-manager:370e95f14a94a304d5cc300a03f82ff59102186d
         livenessProbe:
           failureThreshold: 3
           httpGet:
