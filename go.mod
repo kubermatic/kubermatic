@@ -101,7 +101,7 @@ require (
 	k8c.io/application-catalog-manager v0.0.0-00010101000000-000000000000
 	k8c.io/kubeone v1.12.3
 	k8c.io/kubermatic/sdk/v2 v2.28.1
-	k8c.io/machine-controller/sdk v1.67.1-0.20261221145809-15ebb6d9b930
+	k8c.io/machine-controller/sdk v1.67.1-0.20270101155919-9ac0070d8ff3
 	k8c.io/operating-system-manager v1.12.1-0.20261227151213-370e95f14a94
 	k8c.io/reconciler v0.5.0
 	k8s.io/api v0.37.0
