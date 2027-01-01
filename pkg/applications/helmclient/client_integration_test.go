@@ -456,6 +456,50 @@ func TestHelmClient(t *testing.T) {
 				})
 			},
 		},
+		{
+			name: "installOrUpgrade should retry a failed upgrade with unchanged values until it succeeds",
+			testFunc: func(t *testing.T) {
+				ns := test.CreateNamespaceWithCleanup(t, ctx, client)
+				installTest(t, ctx, client, ns, chartArchiveV1Path, map[string]interface{}{}, test.DefaultData, test.DefaultVersionLabel, false)
+
+				helmClient, chartFullPath := buildHelmClient(t, ctx, ns, chartDirV2Path)
+				deployOpts, err := NewDeployOpts(true, 5*time.Second, false, false)
+				if err != nil {
+					t.Fatalf("failed to build DeployOpts: %s", err)
+				}
+				values := map[string]interface{}{test.DeploySvcKey: true}
+
+				releaseInfo, err := helmClient.InstallOrUpgrade(chartFullPath, releaseName, values, *deployOpts, AuthSettings{})
+				checkReleaseFailedWithTimeout(t, releaseInfo, err)
+
+				// the cause is still there, so the retry must fail too instead of reporting success.
+				releaseInfo, err = helmClient.InstallOrUpgrade(chartFullPath, releaseName, values, *deployOpts, AuthSettings{})
+				checkReleaseFailedWithTimeout(t, releaseInfo, err)
+
+				assignLoadBalancerIP(t, ctx, client, ns)
+				releaseInfo, err = helmClient.InstallOrUpgrade(chartFullPath, releaseName, values, *deployOpts, AuthSettings{})
+				checkReleaseDeployed(t, releaseInfo, err, 4)
+			},
+		},
+		{
+			name: "installOrUpgrade should repair a failed first installation with unchanged values",
+			testFunc: func(t *testing.T) {
+				ns := test.CreateNamespaceWithCleanup(t, ctx, client)
+				helmClient, chartFullPath := buildHelmClient(t, ctx, ns, chartDirV2Path)
+				deployOpts, err := NewDeployOpts(true, 5*time.Second, false, false)
+				if err != nil {
+					t.Fatalf("failed to build DeployOpts: %s", err)
+				}
+				values := map[string]interface{}{test.DeploySvcKey: true}
+
+				releaseInfo, err := helmClient.InstallOrUpgrade(chartFullPath, releaseName, values, *deployOpts, AuthSettings{})
+				checkReleaseFailedWithTimeout(t, releaseInfo, err)
+
+				assignLoadBalancerIP(t, ctx, client, ns)
+				releaseInfo, err = helmClient.InstallOrUpgrade(chartFullPath, releaseName, values, *deployOpts, AuthSettings{})
+				checkReleaseDeployed(t, releaseInfo, err, 2)
+			},
+		},
 		// tests for https://github.com/kubermatic/kubermatic/issues/12078
 		{
 			name: "release history should be prune after an upgrade",
@@ -660,6 +704,33 @@ func checkReleaseFailedWithTimeout(t *testing.T, releaseInfo *release.Release, e
 	}
 	if releaseInfo.Info.Status != release.StatusFailed {
 		t.Fatalf("expect releaseInfo.Info.Status to be '%s', got '%s'", release.StatusFailed, releaseInfo.Info.Status)
+	}
+}
+
+// checkReleaseDeployed checks that install / upgrade was successful and created the expected revision.
+func checkReleaseDeployed(t *testing.T, releaseInfo *release.Release, err error, expectedVersion int) {
+	t.Helper()
+	if err != nil {
+		t.Fatalf("expect installation or upgrade to succeed, got error: %s", err)
+	}
+	if releaseInfo.Info.Status != release.StatusDeployed {
+		t.Fatalf("expect releaseInfo.Info.Status to be '%s', got '%s'", release.StatusDeployed, releaseInfo.Info.Status)
+	}
+	if releaseInfo.Version != expectedVersion {
+		t.Fatalf("invalid helm release version. expected %v, got %v", expectedVersion, releaseInfo.Version)
+	}
+}
+
+// assignLoadBalancerIP gives test.SvcName an IP, so that Helm sees the service as ready.
+func assignLoadBalancerIP(t *testing.T, ctx context.Context, client ctrlruntimeclient.Client, ns *corev1.Namespace) {
+	t.Helper()
+	svc := &corev1.Service{}
+	if err := client.Get(ctx, types.NamespacedName{Namespace: ns.Name, Name: test.SvcName}, svc); err != nil {
+		t.Fatalf("failed to get service: %s", err)
+	}
+	svc.Status.LoadBalancer.Ingress = []corev1.LoadBalancerIngress{{IP: "192.0.2.1"}}
+	if err := client.Status().Update(ctx, svc); err != nil {
+		t.Fatalf("failed to update service status: %s", err)
 	}
 }
 
