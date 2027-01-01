@@ -28,6 +28,7 @@ import (
 
 var (
 	tolerateEverything = corev1.Toleration{Operator: corev1.TolerationOpExists}
+	tolerateNoSchedule = corev1.Toleration{Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
 	tolerateSystem     = corev1.Toleration{Key: "node-role", Operator: corev1.TolerationOpEqual, Value: "system", Effect: corev1.TaintEffectNoSchedule}
 	tolerateGPU        = corev1.Toleration{Key: "gpu", Operator: corev1.TolerationOpExists}
 )
@@ -89,6 +90,26 @@ func TestTolerationsPanicsOnUnsupportedObject(t *testing.T) {
 	})
 }
 
+func TestTolerationsMoveToComponent(t *testing.T) {
+	dep := &appsv1.Deployment{}
+	extra := []corev1.Toleration{tolerateSystem}
+	keep := func(obj ctrlruntimeclient.Object) (ctrlruntimeclient.Object, error) {
+		return obj, nil
+	}
+	obj, err := Tolerations(extra)(keep)(dep)
+	require.NoError(t, err)
+	require.Contains(t, obj.GetAnnotations(), AppliedTolerationsAnnotation)
+
+	set := func(obj ctrlruntimeclient.Object) (ctrlruntimeclient.Object, error) {
+		obj.(*appsv1.Deployment).Spec.Template.Spec.Tolerations = extra
+		return obj, nil
+	}
+	obj, err = Tolerations(nil)(set)(obj)
+	require.NoError(t, err)
+	require.Equal(t, extra, podTolerations(t, obj))
+	require.NotContains(t, obj.GetAnnotations(), AppliedTolerationsAnnotation)
+}
+
 func TestTolerationsAcrossReconciles(t *testing.T) {
 	t.Parallel()
 
@@ -119,6 +140,13 @@ func TestTolerationsAcrossReconciles(t *testing.T) {
 			existing:   []corev1.Toleration{tolerateGPU},
 			runs:       [][]corev1.Toleration{nil},
 			expected:   []corev1.Toleration{tolerateGPU},
+		},
+		{
+			name:       "a wildcard covers only its own effect",
+			reconciler: settingReconciler(tolerateNoSchedule),
+			runs:       [][]corev1.Toleration{{tolerateSystem, tolerateGPU}},
+			expected:   []corev1.Toleration{tolerateNoSchedule, tolerateGPU},
+			annotated:  true,
 		},
 		{
 			name:       "repeated reconciles do not duplicate",

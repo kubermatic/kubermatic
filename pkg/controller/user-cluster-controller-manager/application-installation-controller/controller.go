@@ -18,8 +18,9 @@ package applicationinstallationcontroller
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
-	"maps"
 	"os"
 	"strings"
 	"time"
@@ -38,7 +39,6 @@ import (
 	predicateutil "k8c.io/kubermatic/v2/pkg/controller/util/predicate"
 	kuberneteshelper "k8c.io/kubermatic/v2/pkg/kubernetes"
 	"k8c.io/kubermatic/v2/pkg/resources"
-	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -57,7 +57,8 @@ import (
 )
 
 const (
-	controllerName = "kkp-app-installation-controller"
+	controllerName           = "kkp-app-installation-controller"
+	workloadTolerationsIndex = "usesWorkloadTolerations"
 
 	// Event raised when an applicationInstallation that has been installed references an applicationDefinition that does not exist anymore.
 	applicationDefinitionRemovedEvent = "ApplicationDefinitionRemoved"
@@ -108,6 +109,15 @@ func Add(ctx context.Context, log *zap.SugaredLogger, seedMgr, userMgr manager.M
 		overwriteRegistry:    overwriteRegistry,
 	}
 
+	if err := userMgr.GetFieldIndexer().IndexField(ctx, &appskubermaticv1.ApplicationInstallation{}, workloadTolerationsIndex, func(obj ctrlruntimeclient.Object) []string {
+		if applicationtemplates.UsesWorkloadTolerations(obj.(*appskubermaticv1.ApplicationInstallation)) {
+			return []string{"true"}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("failed to index applications using workload tolerations: %w", err)
+	}
+
 	_, err := builder.ControllerManagedBy(userMgr).
 		Named(controllerName).
 		// update of the status with conditions or HelmInfo triggers an update event. To avoid reconciling in loop, we filter
@@ -121,13 +131,12 @@ func Add(ctx context.Context, log *zap.SugaredLogger, seedMgr, userMgr manager.M
 			&appskubermaticv1.ApplicationDefinition{},
 			handler.TypedEnqueueRequestsFromMapFunc(enqueueAppInstallationForAppDef(r.userClient)),
 		)).
-		// Roll out tolerations changes, which live on the Cluster.
 		WatchesRawSource(source.Kind(
 			seedMgr.GetCache(),
 			&kubermaticv1.Cluster{},
-			handler.TypedEnqueueRequestsFromMapFunc(enqueueAllAppInstallations(r.userClient)),
+			handler.TypedEnqueueRequestsFromMapFunc(enqueueWorkloadApps(r.userClient)),
 			predicateutil.TypedByName[*kubermaticv1.Cluster](clusterName),
-			componentsOverrideChangedPredicate(),
+			workloadTolerationsChangedPredicate(),
 		)).
 		Build(r)
 
@@ -245,16 +254,9 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, appI
 		return err
 	}
 
-	// KKP enforces the image registry and tolerations on the applications it manages.
-	workloadTolerations, err := r.userClusterWorkloadTolerations(ctx)
-	if err != nil {
-		return err
-	}
-
-	_, tolerationsRecorded := appInstallation.Annotations[modifier.AppliedValuesTolerationsAnnotation]
-	if r.overwriteRegistry != "" || len(workloadTolerations) > 0 || tolerationsRecorded {
-		if err := r.applyManagedValues(ctx, applicationDef, appInstallation, workloadTolerations); err != nil {
-			return fmt.Errorf("failed to apply the KKP-managed values to the application installation: %w", err)
+	if r.overwriteRegistry != "" && applicationtemplates.IsSystemApplication(applicationDef) {
+		if err := r.updateValuesBlock(ctx, applicationDef, appInstallation); err != nil {
+			return fmt.Errorf("failed to override registry: %w", err)
 		}
 	}
 
@@ -266,27 +268,35 @@ func (r *reconciler) reconcile(ctx context.Context, log *zap.SugaredLogger, appI
 	return nil
 }
 
-func (r *reconciler) applyManagedValues(ctx context.Context, appDefinition *appskubermaticv1.ApplicationDefinition, appInstallation *appskubermaticv1.ApplicationInstallation, workloadTolerations []corev1.Toleration) error {
-	if IsSystemApplication(appDefinition) {
-		return r.updateValuesBlock(ctx, appDefinition, appInstallation, workloadTolerations)
-	}
-	return nil
-}
-
-// userClusterWorkloadTolerations returns this cluster's configured workload tolerations.
-func (r *reconciler) userClusterWorkloadTolerations(ctx context.Context) ([]corev1.Toleration, error) {
+// Cluster changes do not bump the installation generation. Reset failures
+// before recording the new hash so an interrupted update can retry.
+func (r *reconciler) syncTolerationRetries(ctx context.Context, app *appskubermaticv1.ApplicationInstallation) error {
 	cluster := &kubermaticv1.Cluster{}
 	if err := r.seedClient.Get(ctx, types.NamespacedName{Name: r.clusterName}, cluster); err != nil {
-		return nil, fmt.Errorf("failed to get cluster %q: %w", r.clusterName, err)
+		return fmt.Errorf("failed to get cluster %q: %w", r.clusterName, err)
 	}
-
-	return resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride), nil
-}
-
-// IsSystemApplication checks if the ApplicationDefinition is system application.
-func IsSystemApplication(appDefinition *appskubermaticv1.ApplicationDefinition) bool {
-	labels := appDefinition.GetLabels()
-	return strings.EqualFold(labels["apps.kubermatic.k8c.io/managed-by"], "kkp")
+	var hash string
+	if extra := resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride); len(extra) > 0 {
+		data, err := json.Marshal(extra)
+		if err != nil {
+			return err
+		}
+		hash = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
+	const key = appskubermaticv1.ApplicationTolerationsHashAnnotation
+	if app.Annotations[key] == hash {
+		return nil
+	}
+	if err := r.resetFailures(ctx, app); err != nil {
+		return err
+	}
+	old := app.DeepCopy()
+	if hash == "" {
+		delete(app.Annotations, key)
+	} else {
+		kuberneteshelper.EnsureAnnotations(app, map[string]string{key: hash})
+	}
+	return r.userClient.Patch(ctx, app, ctrlruntimeclient.MergeFrom(old))
 }
 
 // getApplicationVersion finds the applicationVersion defined by appInstallation into the applicationDef and updates the struct appVersion with it.
@@ -304,6 +314,11 @@ func (r *reconciler) getApplicationVersion(appInstallation *appskubermaticv1.App
 
 // handleInstallation installs or updates the application in the user cluster.
 func (r *reconciler) handleInstallation(ctx context.Context, log *zap.SugaredLogger, appDefinition *appskubermaticv1.ApplicationDefinition, appInstallation *appskubermaticv1.ApplicationInstallation) error {
+	if hasLimitedRetries(appDefinition, appInstallation) && applicationtemplates.ManagesWorkloadTolerations(appInstallation, appDefinition) {
+		if err := r.syncTolerationRetries(ctx, appInstallation); err != nil {
+			return fmt.Errorf("failed to sync toleration retries: %w", err)
+		}
+	}
 	if err := r.resetFailuresIfSpecHasChanged(ctx, appInstallation); err != nil {
 		return err
 	}
@@ -580,29 +595,30 @@ func enqueueAppInstallationForAppDef(userClient ctrlruntimeclient.Client) func(c
 	}
 }
 
-// componentsOverrideChangedPredicate passes only Cluster updates that changed componentsOverride.
-func componentsOverrideChangedPredicate() predicate.TypedFuncs[*kubermaticv1.Cluster] {
+// workloadTolerationsChangedPredicate also catches edits made while the cluster was paused.
+func workloadTolerationsChangedPredicate() predicate.TypedFuncs[*kubermaticv1.Cluster] {
 	return predicate.TypedFuncs[*kubermaticv1.Cluster]{
 		CreateFunc: func(event.TypedCreateEvent[*kubermaticv1.Cluster]) bool { return false },
 		DeleteFunc: func(event.TypedDeleteEvent[*kubermaticv1.Cluster]) bool { return false },
 		UpdateFunc: func(e event.TypedUpdateEvent[*kubermaticv1.Cluster]) bool {
-			return !equality.Semantic.DeepEqual(e.ObjectOld.Spec.ComponentsOverride, e.ObjectNew.Spec.ComponentsOverride)
+			old, current := &e.ObjectOld.Spec, &e.ObjectNew.Spec
+			return !current.Pause && (old.Pause || !equality.Semantic.DeepEqual(old.ComponentsOverride.UserClusterWorkloads, current.ComponentsOverride.UserClusterWorkloads))
 		},
 	}
 }
 
-// enqueueAllAppInstallations enqueues every ApplicationInstallation in the user cluster.
-func enqueueAllAppInstallations(userClient ctrlruntimeclient.Client) func(context.Context, *kubermaticv1.Cluster) []reconcile.Request {
+// enqueueWorkloadApps queues applications affected by Cluster tolerations.
+func enqueueWorkloadApps(userClient ctrlruntimeclient.Client) func(context.Context, *kubermaticv1.Cluster) []reconcile.Request {
 	return func(ctx context.Context, _ *kubermaticv1.Cluster) []reconcile.Request {
 		appList := &appskubermaticv1.ApplicationInstallationList{}
-		if err := userClient.List(ctx, appList); err != nil {
-			utilruntime.HandleError(fmt.Errorf("failed to list applicationInstallation: %w", err))
-			return []reconcile.Request{}
+		if err := userClient.List(ctx, appList, ctrlruntimeclient.MatchingFields{workloadTolerationsIndex: "true"}); err != nil {
+			utilruntime.HandleError(fmt.Errorf("failed to list applications using workload tolerations: %w", err))
+			return nil
 		}
 
 		res := make([]reconcile.Request, 0, len(appList.Items))
-		for _, appInstallation := range appList.Items {
-			res = append(res, reconcile.Request{NamespacedName: types.NamespacedName{Name: appInstallation.Name, Namespace: appInstallation.Namespace}})
+		for i := range appList.Items {
+			res = append(res, reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(&appList.Items[i])})
 		}
 		return res
 	}
@@ -613,7 +629,7 @@ func handleAddonCleanup(ctx context.Context, applicationName string, seedCluster
 }
 
 // updateValuesBlock updates the valuesBlock of an ApplicationInstallation in-place.
-func (r *reconciler) updateValuesBlock(ctx context.Context, appDefinition *appskubermaticv1.ApplicationDefinition, appInstallation *appskubermaticv1.ApplicationInstallation, workloadTolerations []corev1.Toleration) error {
+func (r *reconciler) updateValuesBlock(ctx context.Context, appDefinition *appskubermaticv1.ApplicationDefinition, appInstallation *appskubermaticv1.ApplicationInstallation) error {
 	appName := appDefinition.Name
 	getOverrideValues, exists := SystemAppsValuesGenerators[appName]
 	if !exists {
@@ -644,11 +660,6 @@ func (r *reconciler) updateValuesBlock(ctx context.Context, appDefinition *appsk
 		return fmt.Errorf("failed to merge application values: %w", err)
 	}
 
-	oldAnnotations := maps.Clone(appInstallation.GetAnnotations())
-	if err := modifier.HelmValuesTolerations(appInstallation, values, SystemAppsTolerationsPaths[appName], workloadTolerations); err != nil {
-		return fmt.Errorf("failed to set tolerations for %s: %w", appName, err)
-	}
-
 	rawValues, err := yaml.Marshal(values)
 	if err != nil {
 		return fmt.Errorf("failed to marshal Helm values for %s: %w", appName, err)
@@ -656,7 +667,7 @@ func (r *reconciler) updateValuesBlock(ctx context.Context, appDefinition *appsk
 
 	// This runs on every reconcile, so an unchanged values block must not cause a write.
 	valuesCleared := len(appInstallation.Spec.Values.Raw) == 0 || string(appInstallation.Spec.Values.Raw) == "{}"
-	if appInstallation.Spec.ValuesBlock == string(rawValues) && valuesCleared && maps.Equal(oldAnnotations, appInstallation.GetAnnotations()) {
+	if appInstallation.Spec.ValuesBlock == string(rawValues) && valuesCleared {
 		return nil
 	}
 

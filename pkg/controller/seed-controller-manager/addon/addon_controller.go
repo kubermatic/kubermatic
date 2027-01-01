@@ -869,43 +869,8 @@ func injectTolerations(obj *metav1unstructured.Unstructured, tolerations []corev
 		return nil
 	}
 
-	path := append(append([]string{}, podSpecPath...), "tolerations")
-
-	rawValue, _, err := metav1unstructured.NestedFieldNoCopy(obj.Object, path...)
-	if err != nil {
-		return err
-	}
-
-	var rawExisting []any
-	if rawValue != nil {
-		list, ok := rawValue.([]any)
-		if !ok {
-			return fmt.Errorf("tolerations are of type %T, expected a list", rawValue)
-		}
-		rawExisting = slices.Clone(list)
-	}
-
-	existing := make([]corev1.Toleration, len(rawExisting))
-	for i, raw := range rawExisting {
-		rawToleration, ok := raw.(map[string]any)
-		if !ok {
-			return fmt.Errorf("toleration %d is not an object", i)
-		}
-		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(rawToleration, &existing[i]); err != nil {
-			return err
-		}
-	}
-
-	_, added := modifier.AppendTolerations(existing, tolerations)
-	for i := range added {
-		rawToleration, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&added[i])
-		if err != nil {
-			return err
-		}
-		rawExisting = append(rawExisting, rawToleration)
-	}
-
-	return metav1unstructured.SetNestedSlice(obj.Object, rawExisting, path...)
+	path := append(slices.Clone(podSpecPath), "tolerations")
+	return modifier.SetTolerations(obj.Object, obj.Object, path, tolerations)
 }
 
 func addonResourcesCreated(addon *kubermaticv1.Addon) bool {

@@ -24,9 +24,11 @@ import (
 	"time"
 
 	"github.com/onsi/gomega"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	appskubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/apps.kubermatic/v1"
+	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/applications"
 	"k8c.io/kubermatic/v2/pkg/applications/fake"
 	"k8c.io/kubermatic/v2/pkg/applications/providers/util"
@@ -40,6 +42,7 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 )
 
@@ -1017,4 +1020,62 @@ func TestSyncReconciliationInterval(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTolerationRetryLimit(t *testing.T) {
+	ctx := context.Background()
+	cluster := &kubermaticv1.Cluster{ObjectMeta: metav1.ObjectMeta{Name: "test"}}
+	app := genApplicationInstallation("cilium", &applicationNamespace, "cilium", "1.0.0", maxRetries+1, 1, 1)
+	app.Namespace = metav1.NamespaceSystem
+	app.Labels = map[string]string{appskubermaticv1.ApplicationManagedByLabel: appskubermaticv1.ApplicationManagedByKKPValue}
+	def := genApplicationDefinition("cilium", nil)
+	log := zap.NewNop().Sugar()
+	r := reconciler{userClient: kubermaticfake.NewClientBuilder().WithObjects(app).Build(), clusterName: cluster.Name, appInstaller: fake.CustomApplicationInstaller{}}
+	key := ctrlruntimeclient.ObjectKeyFromObject(app)
+	for _, tc := range []struct {
+		name, pool   string
+		wantFailures int
+	}{
+		{"already exhausted", "", maxRetries + 1},
+		{"first toleration allows recovery", "a", 0},
+		{"unchanged tolerations keep the limit", "a", maxRetries + 1},
+		{"changed toleration allows recovery", "b", 0},
+		{"clearing allows recovery", "", 0},
+	} {
+		t.Log(tc.name)
+		cluster.Spec.ComponentsOverride.UserClusterWorkloads = nil
+		if tc.pool != "" {
+			cluster.Spec.ComponentsOverride.UserClusterWorkloads = &kubermaticv1.UserClusterWorkloadSettings{Tolerations: []corev1.Toleration{{Key: tc.pool, Operator: corev1.TolerationOpExists}}}
+		}
+		r.seedClient = kubermaticfake.NewClientBuilder().WithObjects(cluster).Build()
+		current := &appskubermaticv1.ApplicationInstallation{}
+		require.NoError(t, r.userClient.Get(ctx, key, current))
+		current.Status.Failures = maxRetries + 1
+		current.SetCondition(appskubermaticv1.Ready, corev1.ConditionFalse, "InstallationFailed", "failed")
+		require.NoError(t, r.userClient.Status().Update(ctx, current))
+		require.NoError(t, r.handleInstallation(ctx, log, def, current))
+		result := &appskubermaticv1.ApplicationInstallation{}
+		require.NoError(t, r.userClient.Get(ctx, key, result))
+		require.Equal(t, tc.wantFailures, result.Status.Failures, tc.name)
+		require.Equal(t, app.Spec, result.Spec)
+		if tc.wantFailures == 0 {
+			require.Equal(t, corev1.ConditionTrue, result.Status.Conditions[appskubermaticv1.Ready].Status)
+		}
+	}
+}
+
+func TestWorkloadTolerationsWatch(t *testing.T) {
+	old := &kubermaticv1.Cluster{}
+	current := old.DeepCopy()
+	update := event.TypedUpdateEvent[*kubermaticv1.Cluster]{ObjectOld: old, ObjectNew: current}
+	watch := workloadTolerationsChangedPredicate()
+	current.Spec.ComponentsOverride.Apiserver.NodePortRange = "10000-20000"
+	require.False(t, watch.Update(update))
+	current.Spec.ComponentsOverride.UserClusterWorkloads = &kubermaticv1.UserClusterWorkloadSettings{Tolerations: []corev1.Toleration{{Key: "pool"}}}
+	require.True(t, watch.Update(update))
+	current.Spec.Pause = true
+	require.False(t, watch.Update(update))
+	update.ObjectOld = current.DeepCopy()
+	current.Spec.Pause = false
+	require.True(t, watch.Update(update))
 }

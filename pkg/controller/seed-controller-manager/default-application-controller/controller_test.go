@@ -970,3 +970,21 @@ func createKubermaticConfiguration(defaultAppNamespace string) *kubermaticv1.Kub
 		},
 	}
 }
+
+func TestEnforcedApplicationPreservesTolerationHash(t *testing.T) {
+	const key = appskubermaticv1.ApplicationTolerationsHashAnnotation
+	def := genApplicationDefinition("cluster-autoscaler", "default", "v1.0.0", "dc", false, true, "", nil, nil)
+	def.Annotations = map[string]string{corev1.LastAppliedConfigAnnotation: "original"}
+	app := &appskubermaticv1.ApplicationInstallation{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{key: "previous"}}}
+	_, reconcile := ApplicationInstallationReconciler(zap.NewNop().Sugar(), *def)()
+	result, err := reconcile(app)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Annotations[key] != "previous" {
+		t.Fatal("enforcing the definition removed the retry hash")
+	}
+	if len(def.Annotations) != 1 || def.Annotations[corev1.LastAppliedConfigAnnotation] != "original" {
+		t.Fatal("reconciliation changed the definition annotations")
+	}
+}

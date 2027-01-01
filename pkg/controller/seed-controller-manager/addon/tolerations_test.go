@@ -155,7 +155,7 @@ spec:
 			expected:   []any{configuredRaw},
 		},
 		{
-			name: "DaemonSet keeps its own tolerations",
+			name: "DaemonSet already tolerates every taint",
 			manifest: `
 apiVersion: apps/v1
 kind: DaemonSet
@@ -169,7 +169,7 @@ spec:
 `,
 			configured: configured,
 			path:       []string{"spec", "template", "spec", "tolerations"},
-			expected:   []any{tolerateEverythingRaw, configuredRaw},
+			expected:   []any{tolerateEverythingRaw},
 		},
 		{
 			name: "toleration shipped with the addon is not duplicated",

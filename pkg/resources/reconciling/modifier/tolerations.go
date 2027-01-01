@@ -17,14 +17,17 @@ limitations under the License.
 package modifier
 
 import (
-	"encoding/json"
 	"fmt"
+	"slices"
 
 	"k8c.io/reconciler/pkg/reconciling"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/util/json"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -32,33 +35,38 @@ import (
 // assign Pod tolerations, so without this record an added toleration could never be removed again.
 const AppliedTolerationsAnnotation = "kubermatic.k8c.io/applied-tolerations"
 
+func workloadSpec(obj ctrlruntimeclient.Object) *corev1.PodSpec {
+	switch asserted := obj.(type) {
+	case *appsv1.Deployment:
+		return &asserted.Spec.Template.Spec
+	case *appsv1.StatefulSet:
+		return &asserted.Spec.Template.Spec
+	case *appsv1.DaemonSet:
+		return &asserted.Spec.Template.Spec
+	default:
+		panic(fmt.Sprintf("Tolerations modifier used on incompatible type %T", obj))
+	}
+}
+
 // Tolerations returns a modifier that adds the given tolerations to the Pods of Deployments,
 // StatefulSets and DaemonSets. Tolerations set by the reconciler itself are always kept.
 func Tolerations(extra []corev1.Toleration) reconciling.ObjectModifier {
 	return func(reconciler reconciling.ObjectReconciler) reconciling.ObjectReconciler {
 		return func(existing ctrlruntimeclient.Object) (ctrlruntimeclient.Object, error) {
+			// a component override can now supply the same toleration we added last time
+			if previous := previouslyAppliedTolerations(existing.GetAnnotations()); len(previous) > 0 {
+				input := workloadSpec(existing)
+				input.Tolerations = removeTolerations(input.Tolerations, previous)
+			}
+
 			obj, err := reconciler(existing)
 			if err != nil {
 				return obj, err
 			}
 
-			var podSpec *corev1.PodSpec
-
-			switch asserted := obj.(type) {
-			case *appsv1.Deployment:
-				podSpec = &asserted.Spec.Template.Spec
-			case *appsv1.StatefulSet:
-				podSpec = &asserted.Spec.Template.Spec
-			case *appsv1.DaemonSet:
-				podSpec = &asserted.Spec.Template.Spec
-			default:
-				panic(fmt.Sprintf("Tolerations modifier used on incompatible type %T", obj))
-			}
-
+			podSpec := workloadSpec(obj)
 			annotations := obj.GetAnnotations()
-
-			tolerations := removeTolerations(podSpec.Tolerations, previouslyAppliedTolerations(annotations))
-			tolerations, applied := AppendTolerations(tolerations, extra)
+			tolerations, applied := appendTolerations(podSpec.Tolerations, extra)
 			podSpec.Tolerations = tolerations
 
 			if len(applied) == 0 {
@@ -84,13 +92,16 @@ func Tolerations(extra []corev1.Toleration) reconciling.ObjectModifier {
 	}
 }
 
-// AppendTolerations appends the extra tolerations not already present, returning the combined list
-// and those actually added.
-func AppendTolerations(existing, extra []corev1.Toleration) (combined, added []corev1.Toleration) {
+func appendTolerations(existing, extra []corev1.Toleration) (combined, added []corev1.Toleration) {
 	combined = existing
 
 	for _, toleration := range extra {
-		if containsToleration(combined, toleration) {
+		// avoid rolling workloads that already tolerate every taint with this effect
+		covered := slices.ContainsFunc(existing, func(t corev1.Toleration) bool {
+			return t.Operator == corev1.TolerationOpExists && t.Key == "" && t.TolerationSeconds == nil &&
+				(t.Effect == "" || t.Effect == toleration.Effect)
+		})
+		if covered || containsToleration(combined, toleration) {
 			continue
 		}
 
@@ -99,6 +110,49 @@ func AppendTolerations(existing, extra []corev1.Toleration) (combined, added []c
 	}
 
 	return combined, added
+}
+
+// SetTolerations writes the effective list plus any missing entries to the manifest or Helm overrides.
+// Leave the target untouched when the chart or workload already covers the requested taints.
+func SetTolerations(target, source map[string]any, path []string, extra []corev1.Toleration) error {
+	raw, _, err := unstructured.NestedFieldNoCopy(source, path...)
+	if err != nil {
+		return err
+	}
+	items, ok := raw.([]any)
+	if raw != nil && !ok {
+		return fmt.Errorf("tolerations are of type %T, expected a list", raw)
+	}
+	existing := make([]corev1.Toleration, len(items))
+	for i, item := range items {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			return fmt.Errorf("toleration %d is not an object", i)
+		}
+		if err := runtime.DefaultUnstructuredConverter.FromUnstructured(entry, &existing[i]); err != nil {
+			return err
+		}
+	}
+
+	_, added := appendTolerations(existing, extra)
+	if len(added) == 0 {
+		return nil
+	}
+
+	// preserve unknown fields and convert YAML numbers to types accepted by unstructured
+	combined := slices.Clone(items)
+	for _, t := range added {
+		combined = append(combined, t)
+	}
+	encoded, err := json.Marshal(combined)
+	if err != nil {
+		return err
+	}
+	var normalized []any
+	if err := json.Unmarshal(encoded, &normalized); err != nil {
+		return err
+	}
+	return unstructured.SetNestedSlice(target, normalized, path...)
 }
 
 func previouslyAppliedTolerations(annotations map[string]string) []corev1.Toleration {

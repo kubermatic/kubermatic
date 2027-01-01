@@ -49,6 +49,9 @@ const (
 	// The value should be a valid Go duration string (e.g., "5m", "1h", "30s").
 	ApplicationReconciliationIntervalAnnotation = "apps.kubermatic.k8c.io/reconciliation-interval"
 
+	// ApplicationTolerationsHashAnnotation identifies the Cluster tolerations used for the current retry count.
+	ApplicationTolerationsHashAnnotation = "apps.kubermatic.k8c.io/tolerations-hash"
+
 	// ApplicationFileDefaultValuesHashAnnotation stores the SHA1 hash of the file-embedded
 	// defaultValuesBlock. Used to detect admin modifications to system ApplicationDefinitions.
 	ApplicationFileDefaultValuesHashAnnotation = "apps.kubermatic.k8c.io/file-default-values-hash"

@@ -30,7 +30,9 @@ import (
 	"gopkg.in/yaml.v3"
 
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
+	"k8c.io/kubermatic/v2/pkg/resources"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -64,6 +66,8 @@ type ClusterData struct {
 	// Labels are key-value pairs used to organize, categorize, and select clusters.
 	// Transferred from the Kubermatic cluster object.
 	Labels map[string]string
+
+	workloadTolerations []corev1.Toleration
 }
 
 var (
@@ -130,6 +134,8 @@ func GetTemplateData(ctx context.Context, seedClient ctrlruntimeclient.Client, c
 				AutoscalerVersion: clusterAutoscalerVersion,
 				Annotations:       cluster.Annotations,
 				Labels:            cluster.Labels,
+
+				workloadTolerations: resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride),
 			},
 		}, nil
 	}

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/go-logr/zapr"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	appskubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/apps.kubermatic/v1"
@@ -43,14 +44,52 @@ import (
 	"k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
+	ctrlruntimeconfig "sigs.k8s.io/controller-runtime/pkg/config"
 	"sigs.k8s.io/controller-runtime/pkg/envtest"
 	ctrlruntimelog "sigs.k8s.io/controller-runtime/pkg/log"
+	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 )
 
 const (
 	timeout  = time.Second * 10
 	interval = time.Second * 1
 )
+
+func TestTolerationRetryOnClusterUpdate(t *testing.T) {
+	ctx, client := startTestEnvWithCleanup(t, &fake.ApplicationInstallerRecorder{})
+	createNode(t, ctx, client)
+
+	// persist the exhausted counter before the definition makes installation possible
+	app := genApplicationInstallation("cilium", &defaultApplicationNamespace, "cilium", "1.0.0", 0, 1, 0)
+	app.Namespace = metav1.NamespaceSystem
+	app.Labels = map[string]string{appskubermaticv1.ApplicationManagedByLabel: appskubermaticv1.ApplicationManagedByKKPValue}
+	app.Spec.ValuesBlock = "operator: {replicas: 1}"
+	require.NoError(t, client.Create(ctx, app))
+	key := ctrlruntimeclient.ObjectKeyFromObject(app)
+	original := app.DeepCopy()
+	app.Status.Method = appskubermaticv1.HelmTemplateMethod
+	app.Status.Failures = maxRetries + 1
+	app.SetCondition(appskubermaticv1.Ready, corev1.ConditionFalse, "InstallationFailed", "failed")
+	require.NoError(t, client.Status().Patch(ctx, app, ctrlruntimeclient.MergeFrom(original)))
+	createApplicationDef(t, ctx, client, "cilium")
+
+	require.True(t, utils.WaitFor(ctx, interval, timeout, func() bool {
+		return client.Get(ctx, key, app) == nil && app.Status.Conditions[appskubermaticv1.Ready].Reason == installationFailedRetriesExceededReason
+	}), "expected the controller to stop at the retry limit")
+
+	cluster := &kubermaticv1.Cluster{}
+	require.NoError(t, client.Get(ctx, types.NamespacedName{Name: "testcluster"}, cluster))
+	cluster.Spec.ComponentsOverride.UserClusterWorkloads = &kubermaticv1.UserClusterWorkloadSettings{
+		Tolerations: []corev1.Toleration{{Key: "pool", Operator: corev1.TolerationOpExists}},
+	}
+	require.NoError(t, client.Update(ctx, cluster))
+	require.True(t, utils.WaitFor(ctx, interval, timeout, func() bool {
+		return client.Get(ctx, key, app) == nil && app.Status.Conditions[appskubermaticv1.Ready].Status == corev1.ConditionTrue
+	}), "expected the cluster update to restart installation")
+	require.Zero(t, app.Status.Failures)
+	require.Equal(t, original.Generation, app.Generation)
+	require.Equal(t, original.Spec, app.Spec)
+}
 
 func TestController(t *testing.T) {
 	applicationInstallerRecorder := fake.ApplicationInstallerRecorder{}
@@ -413,7 +452,10 @@ func startTestEnvWithCleanup(t *testing.T, applicationInstaller *fake.Applicatio
 	}
 
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
-		Scheme: scheme.Scheme,
+		// controller-runtime remembers names across test managers in the same process
+		Controller: ctrlruntimeconfig.Controller{SkipNameValidation: new(true)},
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Scheme:     scheme.Scheme,
 	})
 	if err != nil {
 		t.Fatalf("failed to create manager: %s", err)
@@ -433,7 +475,6 @@ func startTestEnvWithCleanup(t *testing.T, applicationInstaller *fake.Applicatio
 		t.Fatalf("failed to create namespace")
 	}
 
-	// The controller reads workload tolerations from the Cluster on every reconcile.
 	cluster := generator.GenCluster("testcluster", "testcluster", "projectName", time.Date(2013, 02, 03, 19, 54, 0, 0, time.UTC))
 	if err := client.Create(ctx, cluster); err != nil {
 		t.Fatalf("failed to create cluster: %s", err)
@@ -445,7 +486,9 @@ func startTestEnvWithCleanup(t *testing.T, applicationInstaller *fake.Applicatio
 		t.Fatalf("failed to add controller to manager: %s", err)
 	}
 
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if err := mgr.Start(ctx); err != nil {
 			t.Errorf("failed to start manager: %s", err)
 			return
@@ -461,6 +504,7 @@ func startTestEnvWithCleanup(t *testing.T, applicationInstaller *fake.Applicatio
 
 		// Clean up and stop controller.
 		cancel()
+		<-done
 
 		// Tearing down the test environment.
 		if err := testEnv.Stop(); err != nil {

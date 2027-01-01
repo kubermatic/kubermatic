@@ -27,7 +27,6 @@ import (
 	"time"
 
 	"dario.cat/mergo"
-	semverlib "github.com/Masterminds/semver/v3"
 	"go.uber.org/zap"
 
 	appskubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/apps.kubermatic/v1"
@@ -37,7 +36,6 @@ import (
 	"k8c.io/kubermatic/v2/pkg/controller/util"
 	"k8c.io/kubermatic/v2/pkg/resources"
 	"k8c.io/kubermatic/v2/pkg/resources/reconciling"
-	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
 	"k8c.io/kubermatic/v2/pkg/resources/registry"
 	"k8c.io/kubermatic/v2/pkg/util/workerlabel"
 	"k8c.io/kubermatic/v2/pkg/version/kubermatic"
@@ -122,10 +120,10 @@ func Add(ctx context.Context, mgr manager.Manager, numWorkers int, workerName st
 			if !reflect.DeepEqual(oldCluster.Spec.ClusterNetwork, newCluster.Spec.ClusterNetwork) {
 				return true
 			}
-			if !reflect.DeepEqual(oldCluster.Status.Address, newCluster.Status.Address) {
+			if oldCluster.Spec.ComponentsOverride.Apiserver.NodePortRange != newCluster.Spec.ComponentsOverride.Apiserver.NodePortRange {
 				return true
 			}
-			if !reflect.DeepEqual(oldCluster.Spec.ComponentsOverride, newCluster.Spec.ComponentsOverride) {
+			if !reflect.DeepEqual(oldCluster.Status.Address, newCluster.Status.Address) {
 				return true
 			}
 			return false
@@ -376,13 +374,6 @@ func ApplicationInstallationReconciler(cluster *kubermaticv1.Cluster, overwriteR
 			}
 			ensureCiliumNodeLocalDNSExcludeLocalAddress(cluster, values)
 
-			if values == nil {
-				values = map[string]any{}
-			}
-			if err := modifier.HelmValuesTolerations(app, values, ciliumTolerationsPaths(cluster), resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride)); err != nil {
-				return app, fmt.Errorf("failed to set CNI tolerations: %w", err)
-			}
-
 			// Set new values
 			rawValues, err := yaml.Marshal(values)
 			if err != nil {
@@ -530,48 +521,6 @@ func getAppInstallOverrideValues(cluster *kubermaticv1.Cluster, overwriteRegistr
 	}
 
 	return values
-}
-
-// ciliumOperatorDefaultTolerations mirror the operator's chart defaults since Cilium 1.18. Helm replaces
-// lists, so they are re-emitted with ours. Keep in sync on chart bumps.
-var ciliumOperatorDefaultTolerations = []corev1.Toleration{
-	{Key: "node-role.kubernetes.io/control-plane", Operator: corev1.TolerationOpExists},
-	{Key: "node-role.kubernetes.io/master", Operator: corev1.TolerationOpExists},
-	{Key: "node.kubernetes.io/not-ready", Operator: corev1.TolerationOpExists},
-	{Key: "node.cloudprovider.kubernetes.io/uninitialized", Operator: corev1.TolerationOpExists},
-}
-
-// operatorToleratesEverything reports whether the operator chart ships a blanket toleration
-// (Cilium < 1.18); setting tolerations there would only narrow it.
-func operatorToleratesEverything(ciliumVersion string) bool {
-	version, err := semverlib.NewVersion(ciliumVersion)
-	if err != nil {
-		return false
-	}
-
-	return version.LessThan(semverlib.MustParse("1.18.0"))
-}
-
-func ciliumTolerationsPaths(cluster *kubermaticv1.Cluster) []modifier.HelmTolerationsPath {
-	if cluster.Spec.CNIPlugin.Type != kubermaticv1.CNIPluginTypeCilium {
-		return nil
-	}
-
-	paths := []modifier.HelmTolerationsPath{
-		{Path: []string{"certgen", "tolerations"}},
-		{Path: []string{"hubble", "relay", "tolerations"}},
-		{Path: []string{"hubble", "ui", "tolerations"}},
-		{Path: []string{"clustermesh", "apiserver", "tolerations"}},
-	}
-
-	if !operatorToleratesEverything(cluster.Spec.CNIPlugin.Version) {
-		paths = append(paths, modifier.HelmTolerationsPath{
-			Path:          []string{"operator", "tolerations"},
-			ChartDefaults: ciliumOperatorDefaultTolerations,
-		})
-	}
-
-	return paths
 }
 
 func ensureCiliumNodeLocalDNSExcludeLocalAddress(cluster *kubermaticv1.Cluster, values map[string]any) {

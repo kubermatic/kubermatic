@@ -18,7 +18,7 @@ package applicationinstallationcontroller
 
 import (
 	appskubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/apps.kubermatic/v1"
-	"k8c.io/kubermatic/v2/pkg/resources/reconciling/modifier"
+	applicationtemplates "k8c.io/kubermatic/v2/pkg/applications/providers/template"
 	"k8c.io/kubermatic/v2/pkg/resources/registry"
 )
 
@@ -31,20 +31,14 @@ type ValuesGenerator func(app *appskubermaticv1.ApplicationInstallation, overwri
 
 // Map of functions to generate Helm values for system applications.
 var SystemAppsValuesGenerators = map[string]ValuesGenerator{
-	"cluster-autoscaler": generateClusterAutoscalerValues,
-}
-
-var SystemAppsTolerationsPaths = map[string][]modifier.HelmTolerationsPath{
-	"cluster-autoscaler": {{Path: []string{"tolerations"}}},
+	applicationtemplates.ClusterAutoscaler: generateClusterAutoscalerValues,
 }
 
 func generateClusterAutoscalerValues(app *appskubermaticv1.ApplicationInstallation, overwriteRegistry string) map[string]interface{} {
-	values := map[string]any{}
-
-	if overwriteRegistry != "" {
-		values["image"] = map[string]any{
+	values := map[string]any{
+		"image": map[string]any{
 			"repository": registry.Must(registry.RewriteImage(ClusterAutoscalerDefaultRepository, overwriteRegistry)),
-		}
+		},
 	}
 
 	return values

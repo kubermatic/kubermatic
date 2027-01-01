@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"github.com/go-logr/zapr"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"helm.sh/helm/v3/pkg/chart"
 	"helm.sh/helm/v3/pkg/chart/loader"
@@ -36,6 +37,7 @@ import (
 	"helm.sh/helm/v3/pkg/release"
 
 	appskubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/apps.kubermatic/v1"
+	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/applications/providers/util"
 	"k8c.io/kubermatic/v2/pkg/applications/test"
 	kubermaticlog "k8c.io/kubermatic/v2/pkg/log"
@@ -508,4 +510,52 @@ func createChartWithDependency(t *testing.T, registryURL string) string {
 		t.Fatalf("failed to write chart.yaml with dependency")
 	}
 	return chartFullPath
+}
+
+func TestHelmTolerationUpgrades(t *testing.T) {
+	ctx, client, config := test.StartTestEnvWithCleanup(t, "../../../crd/k8c.io")
+	test.EnsureClusterWithCleanup(t, ctx, client)
+	ns := test.CreateNamespaceWithCleanup(t, ctx, client)
+	cluster := &kubermaticv1.Cluster{}
+	require.NoError(t, client.Get(ctx, types.NamespacedName{Name: "cluster-default"}, cluster))
+	h := HelmTemplate{Ctx: ctx, Kubeconfig: config, CacheDir: t.TempDir(), Log: kubermaticlog.Logger, ClusterName: cluster.Name, SeedClient: client}
+	app := createApplicationInstallation(ns, nil, "replicas: 1", nil, helm)
+	app.Spec.ApplicationRef.Name = ClusterAutoscaler
+	def := &appskubermaticv1.ApplicationDefinition{ObjectMeta: metav1.ObjectMeta{Name: ClusterAutoscaler, Labels: map[string]string{appskubermaticv1.ApplicationManagedByLabel: appskubermaticv1.ApplicationManagedByKKPValue}}}
+
+	chart := t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(chart, "templates"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "Chart.yaml"), []byte("apiVersion: v2\nname: sample\nversion: 1.0.0\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "values.yaml"), []byte("tolerations: [{key: infra, operator: Exists}]\n"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(chart, "templates", "configmap.yaml"), []byte(`apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tolerations
+data:
+  values: {{ .Values.tolerations | toJson | quote }}
+`), 0600))
+
+	own := corev1.Toleration{Key: "infra", Operator: corev1.TolerationOpExists}
+	pool := corev1.Toleration{Key: "pool", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoExecute, TolerationSeconds: ptr.To[int64](60)}
+	for _, tc := range []struct {
+		extra    []corev1.Toleration
+		revision int
+	}{
+		{[]corev1.Toleration{pool}, 1},
+		{[]corev1.Toleration{pool}, 1},
+		{nil, 2},
+		{nil, 2},
+	} {
+		cluster.Spec.ComponentsOverride.UserClusterWorkloads = &kubermaticv1.UserClusterWorkloadSettings{Tolerations: tc.extra}
+		require.NoError(t, client.Update(ctx, cluster))
+		update, err := h.InstallOrUpgrade(chart, def, app)
+		require.NoError(t, err)
+		update(&app.Status)
+		require.Equal(t, tc.revision, app.Status.HelmRelease.Version)
+		cm := &corev1.ConfigMap{}
+		require.NoError(t, client.Get(ctx, types.NamespacedName{Name: "tolerations", Namespace: ns.Name}, cm))
+		var got []corev1.Toleration
+		require.NoError(t, json.Unmarshal([]byte(cm.Data["values"]), &got))
+		require.Equal(t, append([]corev1.Toleration{own}, tc.extra...), got)
+	}
 }
