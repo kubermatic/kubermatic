@@ -320,7 +320,7 @@ func (h HelmClient) InstallOrUpgrade(chartLoc string, releaseName string, values
 	}
 
 	if upgradeNeeded {
-		h.logger.Debugw("Detected changes between helm releases, running helm upgrade", "release", releaseName)
+		h.logger.Debugw("Running helm upgrade", "release", releaseName)
 		return h.Upgrade(chartLoc, releaseName, values, deployOpts, auth)
 	}
 
@@ -328,6 +328,11 @@ func (h HelmClient) InstallOrUpgrade(chartLoc string, releaseName string, values
 }
 
 func (h HelmClient) shouldUpgrade(chartLoc string, currentRelease *release.Release, values map[string]interface{}) (bool, error) {
+	// a failed release already stores the new values, so comparing them would find no difference.
+	if currentRelease.Info.Status == release.StatusFailed {
+		return true, nil
+	}
+
 	chart, err := loader.Load(chartLoc)
 	if err != nil {
 		return false, err

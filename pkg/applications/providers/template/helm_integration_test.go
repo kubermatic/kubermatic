@@ -272,6 +272,12 @@ func TestHelmProvider(t *testing.T) {
 				if app.Status.HelmRelease.Info.Status != appskubermaticv1.HelmReleaseStatus(release.StatusFailed) {
 					t.Fatalf("expect releaseInfo.Info.Status to be '%s', got '%s'", release.StatusFailed, app.Status.HelmRelease.Info.Status)
 				}
+
+				// the next reconcile must return the error again, so that the application does not become ready.
+				_, err = template.InstallOrUpgrade(exampleV2ChartLoc, &appskubermaticv1.ApplicationDefinition{}, app)
+				if !errors.Is(err, context.DeadlineExceeded) {
+					t.Errorf("expect context.DeadlineExceeded error on retry. got %v", err)
+				}
 			},
 		},
 		{
