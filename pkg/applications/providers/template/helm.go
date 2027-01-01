@@ -306,7 +306,7 @@ func (h HelmTemplate) newHelmClient(namespace string) (*helmclient.HelmClient, f
 }
 
 func (h *HelmTemplate) installationValues(chartLoc string, def *appskubermaticv1.ApplicationDefinition, app *appskubermaticv1.ApplicationInstallation) (map[string]any, error) {
-	data, err := GetTemplateData(h.Ctx, h.SeedClient, h.ClusterName)
+	data, extra, err := GetTemplateData(h.Ctx, h.SeedClient, h.ClusterName)
 	if err != nil {
 		return nil, err
 	}
@@ -314,7 +314,6 @@ func (h *HelmTemplate) installationValues(chartLoc string, def *appskubermaticv1
 	if err != nil {
 		return nil, err
 	}
-	extra := data.Cluster.workloadTolerations
 	if len(extra) == 0 || !ManagesWorkloadTolerations(app, def) {
 		return RenderValueTemplate(values, data)
 	}

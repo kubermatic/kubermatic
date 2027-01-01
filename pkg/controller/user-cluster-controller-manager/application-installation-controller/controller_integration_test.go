@@ -307,6 +307,80 @@ func TestController(t *testing.T) {
 	}
 }
 
+// The user-cluster-controller-manager installs the ApplicationInstallation CRD itself,
+// so on a new user cluster this controller is added and started before the CRD exists.
+func TestStartOnUserClusterWithoutCRDs(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	seedEnv := &envtest.Environment{
+		CRDDirectoryPaths:     []string{"../../../crd/k8c.io"},
+		ErrorIfCRDPathMissing: true,
+	}
+	seedCfg, err := seedEnv.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, seedEnv.Stop()) })
+
+	userEnv := &envtest.Environment{}
+	userCfg, err := userEnv.Start()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, userEnv.Stop()) })
+
+	require.NoError(t, kubermaticv1.AddToScheme(scheme.Scheme))
+	options := ctrl.Options{
+		// controller-runtime remembers names across test managers in the same process
+		Controller: ctrlruntimeconfig.Controller{SkipNameValidation: new(true)},
+		Metrics:    metricsserver.Options{BindAddress: "0"},
+		Scheme:     scheme.Scheme,
+	}
+	seedMgr, err := ctrl.NewManager(seedCfg, options)
+	require.NoError(t, err)
+	userMgr, err := ctrl.NewManager(userCfg, options)
+	require.NoError(t, err)
+	require.NoError(t, userMgr.Add(seedMgr))
+
+	seedClient, err := ctrlruntimeclient.New(seedCfg, ctrlruntimeclient.Options{Scheme: scheme.Scheme})
+	require.NoError(t, err)
+	userClient, err := ctrlruntimeclient.New(userCfg, ctrlruntimeclient.Options{Scheme: scheme.Scheme})
+	require.NoError(t, err)
+
+	cluster := generator.GenCluster("testcluster", "testcluster", "projectName", time.Date(2013, 02, 03, 19, 54, 0, 0, time.UTC))
+	require.NoError(t, seedClient.Create(ctx, cluster))
+
+	installer := &fake.ApplicationInstallerRecorder{}
+	isClusterPausedFunc := func(ctx context.Context) (bool, error) { return false, nil }
+	log := kubermaticlog.New(true, kubermaticlog.FormatJSON).Sugar()
+	require.NoError(t, Add(ctx, log, seedMgr, userMgr, isClusterPausedFunc, applicationNamespaceName, cluster.Name, "", installer))
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := userMgr.Start(ctx); err != nil {
+			t.Errorf("failed to start manager: %s", err)
+		}
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	require.NoError(t, userClient.Create(ctx, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: applicationNamespaceName}}))
+	createNode(t, ctx, userClient)
+	createApplicationDef(t, ctx, seedClient, "app-def-1")
+
+	_, err = envtest.InstallCRDs(userCfg, envtest.CRDInstallOptions{
+		Paths:              []string{"../../../crd/k8c.io/apps.kubermatic.k8c.io_applicationinstallations.yaml"},
+		ErrorIfPathMissing: true,
+	})
+	require.NoError(t, err)
+	createApplicationInstallation(t, ctx, userClient, "app-1", "app-def-1", "1.0.0")
+
+	// the controller retries its watch every 10 seconds until the CRD is served
+	require.True(t, utils.WaitFor(ctx, interval, 3*timeout, func() bool {
+		_, found := installer.ApplyEvents.Load("app-1")
+		return found
+	}), "expected the application to be installed once the CRD exists")
+}
+
 func expectApplicationInstalledWithVersion(t *testing.T, ctx context.Context, applicationInstallerRecorder *fake.ApplicationInstallerRecorder, appName string, expectedVersion appskubermaticv1.ApplicationVersion) {
 	var errReason string
 	if !utils.WaitFor(ctx, interval, timeout, func() bool {

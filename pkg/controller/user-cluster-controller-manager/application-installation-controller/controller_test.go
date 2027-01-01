@@ -31,6 +31,7 @@ import (
 	kubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/kubermatic/v1"
 	"k8c.io/kubermatic/v2/pkg/applications"
 	"k8c.io/kubermatic/v2/pkg/applications/fake"
+	applicationtemplates "k8c.io/kubermatic/v2/pkg/applications/providers/template"
 	"k8c.io/kubermatic/v2/pkg/applications/providers/util"
 	kubermaticlog "k8c.io/kubermatic/v2/pkg/log"
 	kubermaticfake "k8c.io/kubermatic/v2/pkg/test/fake"
@@ -1078,4 +1079,19 @@ func TestWorkloadTolerationsWatch(t *testing.T) {
 	update.ObjectOld = current.DeepCopy()
 	current.Spec.Pause = false
 	require.True(t, watch.Update(update))
+
+	cilium := genApplicationInstallation("cilium", &defaultApplicationNamespace, "cilium", "1.0.0", 0, 1, 0)
+	cilium.Namespace = metav1.NamespaceSystem
+	cilium.Labels = map[string]string{appskubermaticv1.ApplicationManagedByLabel: appskubermaticv1.ApplicationManagedByKKPValue}
+	autoscaler := genApplicationInstallation("autoscaler", &defaultApplicationNamespace, applicationtemplates.ClusterAutoscaler, "1.0.0", 0, 1, 0)
+	apps := []ctrlruntimeclient.Object{cilium, autoscaler}
+	for i := range 200 {
+		// a user's own cilium installation does not get the tolerations
+		apps = append(apps, genApplicationInstallation(fmt.Sprintf("app-%d", i), &defaultApplicationNamespace, "cilium", "1.0.0", 0, 1, 0))
+	}
+	requests := enqueueWorkloadApps(kubermaticfake.NewClientBuilder().WithObjects(apps...).Build())(context.Background(), current)
+	require.ElementsMatch(t, []reconcile.Request{
+		{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(cilium)},
+		{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(autoscaler)},
+	}, requests)
 }

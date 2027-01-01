@@ -66,8 +66,6 @@ type ClusterData struct {
 	// Labels are key-value pairs used to organize, categorize, and select clusters.
 	// Transferred from the Kubermatic cluster object.
 	Labels map[string]string
-
-	workloadTolerations []corev1.Toleration
 }
 
 var (
@@ -107,10 +105,11 @@ func HandleAddonCleanup(ctx context.Context, applicationName string, seedCluster
 }
 
 // GetTemplateData fetches the related cluster object by the given cluster namespace, parses pre defined values to a template data struct.
-func GetTemplateData(ctx context.Context, seedClient ctrlruntimeclient.Client, clusterName string) (*TemplateData, error) {
+// The workload tolerations of the cluster are returned beside the template data because templates cannot use them.
+func GetTemplateData(ctx context.Context, seedClient ctrlruntimeclient.Client, clusterName string) (*TemplateData, []corev1.Toleration, error) {
 	cluster := &kubermaticv1.Cluster{}
 	if err := seedClient.Get(ctx, types.NamespacedName{Name: clusterName}, cluster); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var clusterVersion *semverlib.Version
 	if s := cluster.Status.Versions.ControlPlane.Semver(); s != nil {
@@ -121,7 +120,7 @@ func GetTemplateData(ctx context.Context, seedClient ctrlruntimeclient.Client, c
 	if clusterVersion != nil {
 		clusterAutoscalerVersion, err := GetAutoscalerImageTag(fmt.Sprintf("%d.%d", clusterVersion.Major(), clusterVersion.Minor()))
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse autoscaler version for cluster %q", clusterName)
+			return nil, nil, fmt.Errorf("failed to parse autoscaler version for cluster %q", clusterName)
 		}
 		return &TemplateData{
 			Cluster: ClusterData{
@@ -134,13 +133,11 @@ func GetTemplateData(ctx context.Context, seedClient ctrlruntimeclient.Client, c
 				AutoscalerVersion: clusterAutoscalerVersion,
 				Annotations:       cluster.Annotations,
 				Labels:            cluster.Labels,
-
-				workloadTolerations: resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride),
 			},
-		}, nil
+		}, resources.GetUserClusterWorkloadTolerations(cluster.Spec.ComponentsOverride), nil
 	}
 
-	return nil, fmt.Errorf("failed to parse semver version for cluster %q", clusterName)
+	return nil, nil, fmt.Errorf("failed to parse semver version for cluster %q", clusterName)
 }
 
 // RenderValueTemplate is rendering the given template data into the given map of values an error is returned when undefined values are used in the values map values.

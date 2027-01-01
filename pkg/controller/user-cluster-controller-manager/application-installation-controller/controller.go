@@ -57,8 +57,7 @@ import (
 )
 
 const (
-	controllerName           = "kkp-app-installation-controller"
-	workloadTolerationsIndex = "usesWorkloadTolerations"
+	controllerName = "kkp-app-installation-controller"
 
 	// Event raised when an applicationInstallation that has been installed references an applicationDefinition that does not exist anymore.
 	applicationDefinitionRemovedEvent = "ApplicationDefinitionRemoved"
@@ -107,15 +106,6 @@ func Add(ctx context.Context, log *zap.SugaredLogger, seedMgr, userMgr manager.M
 		seedClusterNamespace: seedClusterNamespace,
 		clusterName:          clusterName,
 		overwriteRegistry:    overwriteRegistry,
-	}
-
-	if err := userMgr.GetFieldIndexer().IndexField(ctx, &appskubermaticv1.ApplicationInstallation{}, workloadTolerationsIndex, func(obj ctrlruntimeclient.Object) []string {
-		if applicationtemplates.UsesWorkloadTolerations(obj.(*appskubermaticv1.ApplicationInstallation)) {
-			return []string{"true"}
-		}
-		return nil
-	}); err != nil {
-		return fmt.Errorf("failed to index applications using workload tolerations: %w", err)
 	}
 
 	_, err := builder.ControllerManagedBy(userMgr).
@@ -611,14 +601,16 @@ func workloadTolerationsChangedPredicate() predicate.TypedFuncs[*kubermaticv1.Cl
 func enqueueWorkloadApps(userClient ctrlruntimeclient.Client) func(context.Context, *kubermaticv1.Cluster) []reconcile.Request {
 	return func(ctx context.Context, _ *kubermaticv1.Cluster) []reconcile.Request {
 		appList := &appskubermaticv1.ApplicationInstallationList{}
-		if err := userClient.List(ctx, appList, ctrlruntimeclient.MatchingFields{workloadTolerationsIndex: "true"}); err != nil {
+		if err := userClient.List(ctx, appList); err != nil {
 			utilruntime.HandleError(fmt.Errorf("failed to list applications using workload tolerations: %w", err))
 			return nil
 		}
 
-		res := make([]reconcile.Request, 0, len(appList.Items))
+		var res []reconcile.Request
 		for i := range appList.Items {
-			res = append(res, reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(&appList.Items[i])})
+			if applicationtemplates.UsesWorkloadTolerations(&appList.Items[i]) {
+				res = append(res, reconcile.Request{NamespacedName: ctrlruntimeclient.ObjectKeyFromObject(&appList.Items[i])})
+			}
 		}
 		return res
 	}
