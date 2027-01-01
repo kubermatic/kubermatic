@@ -36,6 +36,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/apimachinery/pkg/util/sets"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 )
@@ -293,6 +294,11 @@ func validateDefaultComponentSettings(seed *kubermaticv1.Seed) error {
 
 	if mc := seed.Spec.DefaultComponentSettings.MachineController; mc != nil && mc.JoinClusterTimeout != nil && mc.JoinClusterTimeout.Duration < 0 {
 		return fmt.Errorf("spec.defaultComponentSettings.machineController.joinClusterTimeout must be zero (to disable the join timeout) or a positive duration")
+	}
+
+	workloadsPath := field.NewPath("spec", "defaultComponentSettings", "userClusterWorkloads")
+	if errs := validation.ValidateUserClusterWorkloadSettings(seed.Spec.DefaultComponentSettings.UserClusterWorkloads, workloadsPath); len(errs) > 0 {
+		return errs.ToAggregate()
 	}
 
 	return nil

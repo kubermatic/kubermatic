@@ -19,6 +19,7 @@ package defaultapplicationcontroller
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"time"
@@ -363,9 +364,8 @@ func ApplicationInstallationReconciler(
 				logger.Debugf("Failed to convert default values to default values block: %v", err)
 			}
 
-			delete(application.Annotations, corev1.LastAppliedConfigAnnotation)
-
-			annotations := application.Annotations
+			annotations := maps.Clone(application.Annotations)
+			delete(annotations, corev1.LastAppliedConfigAnnotation)
 			if annotations == nil {
 				annotations = make(map[string]string)
 			}
@@ -375,6 +375,12 @@ func ApplicationInstallationReconciler(
 			}
 			if application.Spec.Default {
 				annotations[appskubermaticv1.ApplicationDefaultedAnnotation] = "true"
+			}
+
+			const hashKey = appskubermaticv1.ApplicationTolerationsHashAnnotation
+			delete(annotations, hashKey)
+			if hash := app.Annotations[hashKey]; hash != "" {
+				annotations[hashKey] = hash
 			}
 
 			appNamespace := getAppNamespace(&application)

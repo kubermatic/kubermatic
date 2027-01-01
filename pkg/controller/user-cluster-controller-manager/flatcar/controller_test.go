@@ -35,6 +35,10 @@ import (
 )
 
 func TestReconcileOperatorDisabled(t *testing.T) {
+	cluster := &kubermaticv1.Cluster{
+		ObjectMeta: metav1.ObjectMeta{Name: "test-cluster"},
+	}
+
 	flatcarNode := &corev1.Node{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   "flatcar-node",
@@ -92,6 +96,8 @@ func TestReconcileOperatorDisabled(t *testing.T) {
 
 			r := &Reconciler{
 				Client:           client,
+				seedClient:       fake.NewClientBuilder().WithObjects(cluster).Build(),
+				clusterName:      cluster.Name,
 				updateWindow:     kubermaticv1.UpdateWindow{},
 				operatorDisabled: tc.operatorDisabled,
 				clusterIsPaused: func(context.Context) (bool, error) {

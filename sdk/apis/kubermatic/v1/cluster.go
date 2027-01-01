@@ -1046,6 +1046,20 @@ type ComponentSettings struct {
 	// KubeLB configures the KubeLB CCM deployed as part of the cluster control plane.
 	// Only available in Enterprise Edition.
 	KubeLB *DeploymentSettings `json:"kubelb,omitempty,omitcegenyaml"`
+	// UserClusterWorkloads configures the KKP-managed workloads that run on the worker nodes of the usercluster.
+	UserClusterWorkloads *UserClusterWorkloadSettings `json:"userClusterWorkloads,omitempty"`
+}
+
+type UserClusterWorkloadSettings struct {
+	// Tolerations are appended to the Pods of the KKP-managed workloads running on the worker nodes
+	// of the usercluster, for example to allow them onto a tainted, dedicated node pool. Tolerations
+	// a workload already has are kept. Applications installed from the application catalog do not
+	// get them. The Cilium agent and envoy and node-exporter already tolerate every taint and are
+	// left alone.
+	// A list set on the Cluster replaces the default from the Seed. An empty list does not turn the
+	// default off.
+	// Only the operators Exists and Equal are allowed.
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 type APIServerSettings struct {

@@ -120,6 +120,9 @@ func Add(ctx context.Context, mgr manager.Manager, numWorkers int, workerName st
 			if !reflect.DeepEqual(oldCluster.Spec.ClusterNetwork, newCluster.Spec.ClusterNetwork) {
 				return true
 			}
+			if oldCluster.Spec.ComponentsOverride.Apiserver.NodePortRange != newCluster.Spec.ComponentsOverride.Apiserver.NodePortRange {
+				return true
+			}
 			if !reflect.DeepEqual(oldCluster.Status.Address, newCluster.Status.Address) {
 				return true
 			}

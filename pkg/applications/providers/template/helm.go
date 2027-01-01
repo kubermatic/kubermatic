@@ -95,15 +95,9 @@ func (h HelmTemplate) InstallOrUpgrade(chartLoc string, appDefinition *appskuber
 		return util.NoStatusUpdate, err
 	}
 
-	values, err := applicationInstallation.Spec.GetParsedValues()
+	renderedValues, err := h.installationValues(chartLoc, appDefinition, applicationInstallation)
 	if err != nil {
-		return util.NoStatusUpdate, fmt.Errorf("failed to unmarshal values: %w", err)
-	}
-
-	renderedValues, err := h.templatePreDefinedValues(values)
-
-	if err != nil {
-		return util.NoStatusUpdate, fmt.Errorf("failed to render pre-defined values: %w", err)
+		return util.NoStatusUpdate, fmt.Errorf("failed to prepare Helm values: %w", err)
 	}
 
 	helmRelease, err := helmClient.InstallOrUpgrade(chartLoc, getReleaseName(applicationInstallation), renderedValues, *deployOpts, auth)
@@ -311,11 +305,33 @@ func (h HelmTemplate) newHelmClient(namespace string) (*helmclient.HelmClient, f
 	return helmClient, cleanup, nil
 }
 
-func (h *HelmTemplate) templatePreDefinedValues(applicationValues map[string]any) (map[string]any, error) {
-	templateData, err := GetTemplateData(h.Ctx, h.SeedClient, h.ClusterName)
-
+func (h *HelmTemplate) installationValues(chartLoc string, def *appskubermaticv1.ApplicationDefinition, app *appskubermaticv1.ApplicationInstallation) (map[string]any, error) {
+	data, extra, err := GetTemplateData(h.Ctx, h.SeedClient, h.ClusterName)
 	if err != nil {
 		return nil, err
 	}
-	return RenderValueTemplate(applicationValues, templateData)
+	values, err := app.Spec.GetParsedValues()
+	if err != nil {
+		return nil, err
+	}
+	if len(extra) == 0 || !ManagesWorkloadTolerations(app, def) {
+		return RenderValueTemplate(values, data)
+	}
+	if app.Spec.ApplicationRef.Name == ClusterAutoscaler && len(values) == 0 {
+		values, err = def.Spec.GetParsedDefaultValues()
+		if err != nil {
+			return nil, err
+		}
+	}
+	rendered, err := RenderValueTemplate(values, data)
+	if err != nil {
+		return nil, err
+	}
+	if rendered == nil {
+		rendered = map[string]any{}
+	}
+	if err := applyWorkloadTolerations(chartLoc, rendered, workloadTolerationPaths[app.Spec.ApplicationRef.Name], extra); err != nil {
+		return nil, err
+	}
+	return rendered, nil
 }

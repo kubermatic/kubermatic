@@ -17,10 +17,12 @@ limitations under the License.
 package helmclient
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -353,9 +355,23 @@ func (h HelmClient) shouldUpgrade(chartLoc string, currentRelease *release.Relea
 		return false, err
 	}
 
-	return chart.AppVersion() != currentRelease.Chart.AppVersion() ||
-		!equality.Semantic.DeepEqual(currentValues, newValues) ||
-		!equality.Semantic.DeepEqual(currentManifests, newManifests), nil
+	if chart.AppVersion() != currentRelease.Chart.AppVersion() || !equality.Semantic.DeepEqual(currentManifests, newManifests) {
+		return true, nil
+	}
+	if equality.Semantic.DeepEqual(currentValues, newValues) {
+		return false, nil
+	}
+
+	// Helm stores releases as JSON, so a YAML integer can come back as a float64.
+	currentJSON, err := json.Marshal(currentValues)
+	if err != nil {
+		return false, fmt.Errorf("failed to encode current Helm values: %w", err)
+	}
+	newJSON, err := json.Marshal(newValues)
+	if err != nil {
+		return false, fmt.Errorf("failed to encode new Helm values: %w", err)
+	}
+	return !bytes.Equal(currentJSON, newJSON), nil
 }
 
 func (h HelmClient) renderManifests(chart *chart.Chart, values chartutil.Values) (map[string]string, error) {

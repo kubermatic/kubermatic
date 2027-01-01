@@ -18,6 +18,7 @@ package applicationinstallationcontroller
 
 import (
 	appskubermaticv1 "k8c.io/kubermatic/sdk/v2/apis/apps.kubermatic/v1"
+	applicationtemplates "k8c.io/kubermatic/v2/pkg/applications/providers/template"
 	"k8c.io/kubermatic/v2/pkg/resources/registry"
 )
 
@@ -30,7 +31,7 @@ type ValuesGenerator func(app *appskubermaticv1.ApplicationInstallation, overwri
 
 // Map of functions to generate Helm values for system applications.
 var SystemAppsValuesGenerators = map[string]ValuesGenerator{
-	"cluster-autoscaler": generateClusterAutoscalerValues,
+	applicationtemplates.ClusterAutoscaler: generateClusterAutoscalerValues,
 }
 
 func generateClusterAutoscalerValues(app *appskubermaticv1.ApplicationInstallation, overwriteRegistry string) map[string]interface{} {

@@ -31,6 +31,7 @@ import (
 	"k8c.io/kubermatic/v2/pkg/test/fake"
 	"k8c.io/machine-controller/sdk/providerconfig"
 
+	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlruntimeclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -835,12 +836,36 @@ func TestValidateNodePortProxyEnvoyConnectionSettings(t *testing.T) {
 
 func TestValidateDefaultComponentSettings(t *testing.T) {
 	testCases := []struct {
-		name              string
-		machineController *kubermaticv1.MachineControllerSettings
-		wantError         string
+		name                 string
+		machineController    *kubermaticv1.MachineControllerSettings
+		userClusterWorkloads *kubermaticv1.UserClusterWorkloadSettings
+		wantError            string
 	}{
 		{
 			name: "accepts unset machineController",
+		},
+		{
+			name: "accepts valid userClusterWorkloads tolerations",
+			userClusterWorkloads: &kubermaticv1.UserClusterWorkloadSettings{
+				Tolerations: []corev1.Toleration{
+					{Key: "node-role", Operator: corev1.TolerationOpEqual, Value: "system", Effect: corev1.TaintEffectNoSchedule},
+					{Key: "infra", Operator: corev1.TolerationOpExists},
+				},
+			},
+		},
+		{
+			name: "rejects a value with operator Exists in userClusterWorkloads",
+			userClusterWorkloads: &kubermaticv1.UserClusterWorkloadSettings{
+				Tolerations: []corev1.Toleration{{Key: "node-role", Operator: corev1.TolerationOpExists, Value: "system"}},
+			},
+			wantError: "spec.defaultComponentSettings.userClusterWorkloads.tolerations[0].value",
+		},
+		{
+			name: "rejects an unknown effect in userClusterWorkloads",
+			userClusterWorkloads: &kubermaticv1.UserClusterWorkloadSettings{
+				Tolerations: []corev1.Toleration{{Key: "node-role", Operator: corev1.TolerationOpExists, Effect: "NoStart"}},
+			},
+			wantError: "spec.defaultComponentSettings.userClusterWorkloads.tolerations[0].effect",
 		},
 		{
 			name:              "accepts empty machineController block",
@@ -891,7 +916,8 @@ func TestValidateDefaultComponentSettings(t *testing.T) {
 			seed := &kubermaticv1.Seed{
 				Spec: kubermaticv1.SeedSpec{
 					DefaultComponentSettings: kubermaticv1.ComponentSettings{
-						MachineController: tc.machineController,
+						MachineController:    tc.machineController,
+						UserClusterWorkloads: tc.userClusterWorkloads,
 					},
 				},
 			}
